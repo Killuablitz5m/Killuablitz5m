@@ -90,6 +90,7 @@ class BotConfig:
         sl_flat=_env_float("SL_FLAT", 5.0),
         require_vwap_side=_env_bool("REQUIRE_VWAP_SIDE", False),
         require_sweep=_env_bool("REQUIRE_SWEEP", False),
+        use_atr_filter=_env_bool("USE_ATR_FILTER", False),
         time_stop_bars=_env_int("TIME_STOP_BARS", 8),
         start_hour=_env_int("START_HOUR", 0),
         end_hour=_env_int("END_HOUR", 24),
@@ -499,7 +500,8 @@ class Bot:
                 reason = (f"di luar jam trading "
                           f"({cfg.start_hour:02d}:00-{cfg.end_hour:02d}:00 "
                           f"{self.cfg.tz_name})")
-            elif atr is not None and not (cfg.atr_min <= atr <= cfg.atr_max):
+            elif (cfg.use_atr_filter and atr is not None
+                  and not (cfg.atr_min <= atr <= cfg.atr_max)):
                 reason = (f"ATR {atr:.2f} di luar "
                           f"{cfg.atr_min:.2f}-{cfg.atr_max:.2f}")
             else:

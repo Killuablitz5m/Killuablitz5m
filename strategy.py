@@ -61,6 +61,7 @@ class StrategyConfig:
     sl_flat: float = 0.0  # >0: flat SL distance from entry (price units)
     require_vwap_side: bool = True  # BUY only below VWAP / SELL only above
     require_sweep: bool = True  # False: plain hammer / shooting-star entry
+    use_atr_filter: bool = True  # False: ignore ATR range gate
     time_stop_bars: int = 8
     start_hour: int = 9
     end_hour: int = 20
@@ -210,8 +211,10 @@ def evaluate_signal(
         return None
 
     atr = atr_wilder(bars, cfg.atr_period)
-    if atr is None or atr < cfg.atr_min or atr > cfg.atr_max:
+    if cfg.use_atr_filter and (atr is None or atr < cfg.atr_min
+                               or atr > cfg.atr_max):
         return None
+    atr = atr or 0.0
 
     sig = bars[-1]
     rng = sig.high - sig.low
