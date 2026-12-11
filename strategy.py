@@ -16,7 +16,7 @@ MQL5 -> Python mapping
   (typical price weighted by tick volume, from day start, closed bars).
 * AvgVol()                                     -> mean volume of the 20
   bars before the signal bar (MQL5 indexes 2..21).
-* SYMBOL_SPREAD / point                       -> ``spread_points``
+* ask - bid (price units)                   -> ``spread_usd``
   computed by the caller from live bid/ask and the instrument's
   point size (10 ** -point_digits).
 * TimeCurrent() hour                           -> ``hour`` passed in by
@@ -66,7 +66,7 @@ class StrategyConfig:
     start_hour: int = 9
     end_hour: int = 20
     fixed_lot: float = 0.5
-    max_spread_pts: int = 60
+    max_spread_usd: float = 0.60  # spread cap in price units ($)
     max_trades_day: int = 4
 
 
@@ -188,7 +188,7 @@ def evaluate_signal(
     day_start: datetime,
     bid: float,
     ask: float,
-    spread_points: float,
+    spread_usd: float,
     hour: int,
     trades_today: int,
     cfg: StrategyConfig | None = None,
@@ -205,7 +205,7 @@ def evaluate_signal(
         return None
     if not in_trading_hours(hour, cfg.start_hour, cfg.end_hour):
         return None
-    if spread_points > cfg.max_spread_pts:
+    if spread_usd > cfg.max_spread_usd:
         return None
     if trades_today >= cfg.max_trades_day:
         return None

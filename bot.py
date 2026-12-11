@@ -38,8 +38,8 @@ from zoneinfo import ZoneInfo
 
 from exness_client import ExnessApiError, ExnessClient, ExnessWS
 from strategy import (Candle, Signal, StrategyConfig, atr_wilder,
-                      bars_since_open, evaluate_signal, fixed_lot,
-                      round_price)
+                      avg_volume, bars_since_open, evaluate_signal,
+                      fixed_lot, round_price)
 import telegram_notify
 
 log = logging.getLogger("xau-sweep.bot")
@@ -78,7 +78,7 @@ class BotConfig:
         round_step=_env_float("ROUND_STEP", 5.0),
         sweep_min=_env_float("SWEEP_MIN", 0.15),
         sweep_max=_env_float("SWEEP_MAX", 2.50),
-        vol_mult=_env_float("VOL_MULT", 1.0),
+        vol_mult=_env_float("VOL_MULT", 0.0),
         vol_lookback=_env_int("VOL_LOOKBACK", 20),
         wick_ratio=_env_float("WICK_RATIO", 0.4),
         atr_period=_env_int("ATR_PERIOD", 14),
@@ -95,7 +95,7 @@ class BotConfig:
         start_hour=_env_int("START_HOUR", 0),
         end_hour=_env_int("END_HOUR", 24),
         fixed_lot=_env_float("FIXED_LOT", 0.5),
-        max_spread_pts=_env_int("MAX_SPREAD_PTS", 60),
+        max_spread_usd=_env_float("MAX_SPREAD_USD", 0.60),
         max_trades_day=_env_int("MAX_TRADES_DAY", 4),
     ))
 
@@ -486,24 +486,40 @@ class Bot:
             log.info("Scan %s C=%.2f - nunggu tick harga",
                      closed.time.strftime("%H:%M"), closed.close)
             return
-        spread_pts = (self.last_ask - self.last_bid) / self.point
+        spread_usd = self.last_ask - self.last_bid
         day_start = self._day_start(new_bar_start)
         sig = evaluate_signal(
-            self.bars, day_start, self.last_bid, self.last_ask, spread_pts,
+            self.bars, day_start, self.last_bid, self.last_ask, spread_usd,
             new_bar_start.hour, self.trades_today, self.cfg.strategy)
         if sig is not None:
             self._open_signal(sig, new_bar_start)
         else:
             cfg = self.cfg.strategy
             atr = atr_wilder(self.bars, cfg.atr_period)
+            avg_vol = avg_volume(self.bars, cfg.vol_lookback)
+            rng = closed.high - closed.low
             if not (cfg.start_hour <= new_bar_start.hour < cfg.end_hour):
                 reason = (f"di luar jam trading "
                           f"({cfg.start_hour:02d}:00-{cfg.end_hour:02d}:00 "
                           f"{self.cfg.tz_name})")
+            elif spread_usd > cfg.max_spread_usd:
+                reason = f"spread ${spread_usd:.2f} > ${cfg.max_spread_usd:.2f}"
+            elif self.trades_today >= cfg.max_trades_day:
+                reason = (f"max trade hari ini "
+                          f"({self.trades_today}/{cfg.max_trades_day})")
             elif (cfg.use_atr_filter and atr is not None
                   and not (cfg.atr_min <= atr <= cfg.atr_max)):
                 reason = (f"ATR {atr:.2f} di luar "
                           f"{cfg.atr_min:.2f}-{cfg.atr_max:.2f}")
+            elif (avg_vol is not None
+                  and closed.volume < cfg.vol_mult * avg_vol):
+                reason = (f"volume kurang ({closed.volume:.0f} < "
+                          f"{cfg.vol_mult}x avg {avg_vol:.0f})")
+            elif rng > 0:
+                lw = (min(closed.open, closed.close) - closed.low) / rng
+                uw = (closed.high - max(closed.open, closed.close)) / rng
+                reason = (f"nggak ada hammer (wick bawah {lw:.0%}, "
+                          f"atas {uw:.0%})")
             else:
                 reason = "nggak ada hammer"
             log.info("Scan %s C=%.2f - %s",
