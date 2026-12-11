@@ -1,4 +1,4 @@
-"""Telegram notifications for the Exness XAU Sweep bot.
+"""Telegram notifications for the Exness XAU Hammer bot.
 
 Same pattern as Killua Blitz: the user's own Telegram bot (created via
 @BotFather), Bot API, stdlib only.
@@ -27,21 +27,22 @@ def _now_wib() -> str:
     return datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%d %b %Y, %H:%M:%S WIB")
 
 
-def format_start(symbol, interval, lot, dry_run, account_id) -> str:
+def format_start(symbol, interval, lot, dry_run, account_id,
+                 tp_flat, sl_flat) -> str:
     mode = "🟡 DRY RUN — no real orders" if dry_run else "🔴 LIVE — REAL ACCOUNT"
     return (
-        "🥇 *XAU SWEEP — EXNESS* 🥇\n"
+        "🥇 *XAU HAMMER — EXNESS* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         "🤖 Bot online & siap tempur\n"
         f"{mode}\n\n"
         f"📊 Pair: {symbol}\n"
-        f"⏱️ Timeframe: {interval}m\n"
-        f"⚙️ Strategi: Round-Number Liquidity Sweep → VWAP Reversion\n"
+        f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+        "⚙️ Strategi: Hammer hijau BUY / Shooting star merah SELL\n"
         f"📦 Lot: {lot} (fixed)\n"
         f"🏦 Akun: {account_id} (Exness platform)\n"
-        "🎯 TP: VWAP harian  |  🛑 SL: ujung sapu ± $0.20\n"
+        f"🎯 TP: flat ${tp_flat}  |  🛑 SL: flat ${sl_flat}\n"
         "⏳ Time stop: 8 bar  |  Max 4 trade/hari\n\n"
-        "👀 Menunggu sapu level bulat $5…\n"
+        "👀 Menunggu candle hammer…\n"
         f"🕐 {_now_wib()}"
     )
 
@@ -50,23 +51,24 @@ def format_entry(sig, lot, symbol, interval) -> str:
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
     side = "BUY 📈" if is_buy else "SELL 📉"
+    pattern = "hammer hijau" if is_buy else "shooting star merah"
     risk_usd = abs(sig.risk) * lot
     tp_dist = abs(sig.tp - sig.entry_price)
     tp_usd = tp_dist * lot
     rr = tp_dist / sig.risk if sig.risk else 0
     return (
-        "🥇 *XAU SWEEP — ENTRY* 🥇\n"
+        "🥇 *XAU HAMMER — ENTRY* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"{emoji} *{side}  {symbol}*\n"
-        f"📌 Sinyal: sapu level ${sig.level:,.2f} (dalam ${sig.sweep_depth:.2f})\n"
+        f"📌 Sinyal: {pattern}\n"
         f"⏱️ TF: {interval}m  |  🕐 {_now_wib()}\n\n"
         "💰 *ENTRY*\n"
         f"• Harga: ${sig.entry_price:,.2f}\n"
-        f"• ATR(14): ${sig.atr:.2f}  |  VWAP: ${sig.vwap:,.2f}\n\n"
-        "🎯 *TP — VWAP HARIAN*\n"
+        f"• ATR(14): ${sig.atr:.2f}\n\n"
+        "🎯 *TP — FLAT*\n"
         f"• Harga: ${sig.tp:,.2f}  (jarak ${tp_dist:.2f})\n"
         f"• Estimasi profit: ~${tp_usd:,.2f}\n\n"
-        "🛑 *STOP LOSS*\n"
+        "🛑 *STOP LOSS — FLAT*\n"
         f"• Harga: ${sig.sl:,.2f}  (jarak ${sig.risk:.2f})\n"
         f"• Estimasi loss: ~${risk_usd:,.2f}\n\n"
         "📦 *POSISI*\n"
@@ -80,7 +82,7 @@ def format_close(reason, symbol, pnl_usd=None) -> str:
     if pnl_usd is not None:
         pnl_line = f"• PnL: ${pnl_usd:+,.2f}\n"
     return (
-        "🥇 *XAU SWEEP — POSISI DITUTUP* 🥇\n"
+        "🥇 *XAU HAMMER — POSISI DITUTUP* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"📊 {symbol}\n"
         f"📌 Alasan: {reason}\n"
@@ -91,7 +93,7 @@ def format_close(reason, symbol, pnl_usd=None) -> str:
 
 def format_reject(reason, symbol) -> str:
     return (
-        "🥇 *XAU SWEEP — DITOLAK* 🥇\n"
+        "🥇 *XAU HAMMER — DITOLAK* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"📊 {symbol}\n"
         f"📌 {reason}\n"

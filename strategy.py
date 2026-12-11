@@ -60,6 +60,7 @@ class StrategyConfig:
     tp_flat: float = 0.0  # >0: flat TP distance from entry (price units)
     sl_flat: float = 0.0  # >0: flat SL distance from entry (price units)
     require_vwap_side: bool = True  # BUY only below VWAP / SELL only above
+    require_sweep: bool = True  # False: plain hammer / shooting-star entry
     time_stop_bars: int = 8
     start_hour: int = 9
     end_hour: int = 20
@@ -227,13 +228,16 @@ def evaluate_signal(
 
     o, h, l, c = sig.open, sig.high, sig.low, sig.close
 
-    # --- BUY: sweep below a round level, close back above it ---
+    # --- BUY: green hammer (optionally sweeping a round level) ---
     level_buy = math.ceil(l / cfg.round_step - _EPS) * cfg.round_step
     depth_buy = level_buy - l
-    if (cfg.sweep_min <= depth_buy <= cfg.sweep_max
-            and c > level_buy and c > o
-            and (c < vwap or not cfg.require_vwap_side)
-            and (min(o, c) - l) >= cfg.wick_ratio * rng):
+    buy_ok = c > o and (min(o, c) - l) >= cfg.wick_ratio * rng
+    if cfg.require_vwap_side:
+        buy_ok = buy_ok and c < vwap
+    if cfg.require_sweep:
+        buy_ok = (buy_ok and cfg.sweep_min <= depth_buy <= cfg.sweep_max
+                  and c > level_buy)
+    if buy_ok:
         if cfg.tp_flat > 0 and cfg.sl_flat > 0:
             return Signal(side="buy", entry_price=ask, sl=ask - cfg.sl_flat,
                           tp=ask + cfg.tp_flat, risk=cfg.sl_flat,
@@ -248,13 +252,16 @@ def evaluate_signal(
                           vwap=vwap, atr=atr)
         return None  # pattern matched but MinRR failed -> no SELL check
 
-    # --- SELL: sweep above a round level, close back below it ---
+    # --- SELL: red shooting star (optionally sweeping a round level) ---
     level_sell = math.floor(h / cfg.round_step + _EPS) * cfg.round_step
     depth_sell = h - level_sell
-    if (cfg.sweep_min <= depth_sell <= cfg.sweep_max
-            and c < level_sell and c < o
-            and (c > vwap or not cfg.require_vwap_side)
-            and (h - max(o, c)) >= cfg.wick_ratio * rng):
+    sell_ok = c < o and (h - max(o, c)) >= cfg.wick_ratio * rng
+    if cfg.require_vwap_side:
+        sell_ok = sell_ok and c > vwap
+    if cfg.require_sweep:
+        sell_ok = (sell_ok and cfg.sweep_min <= depth_sell <= cfg.sweep_max
+                   and c < level_sell)
+    if sell_ok:
         if cfg.tp_flat > 0 and cfg.sl_flat > 0:
             return Signal(side="sell", entry_price=bid, sl=bid + cfg.sl_flat,
                           tp=bid - cfg.tp_flat, risk=cfg.sl_flat,

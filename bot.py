@@ -89,6 +89,7 @@ class BotConfig:
         tp_flat=_env_float("TP_FLAT", 2.9),
         sl_flat=_env_float("SL_FLAT", 5.0),
         require_vwap_side=_env_bool("REQUIRE_VWAP_SIDE", False),
+        require_sweep=_env_bool("REQUIRE_SWEEP", False),
         time_stop_bars=_env_int("TIME_STOP_BARS", 8),
         start_hour=_env_int("START_HOUR", 0),
         end_hour=_env_int("END_HOUR", 24),
@@ -191,7 +192,8 @@ class Bot:
         self._adopt_snapshot_position()
         telegram_notify.notify(telegram_notify.format_start(
             cfg.symbol, cfg.interval, cfg.strategy.fixed_lot,
-            cfg.dry_run, cfg.account_id))
+            cfg.dry_run, cfg.account_id,
+            cfg.strategy.tp_flat, cfg.strategy.sl_flat))
         log.info("Startup complete: %d closed bars, trades today=%d, "
                  "position=%s", len(self.bars), self.trades_today,
                  bool(self.position))
@@ -501,7 +503,7 @@ class Bot:
                 reason = (f"ATR {atr:.2f} di luar "
                           f"{cfg.atr_min:.2f}-{cfg.atr_max:.2f}")
             else:
-                reason = "nggak ada setup sweep"
+                reason = "nggak ada hammer"
             log.info("Scan %s C=%.2f - %s",
                      closed.time.strftime("%H:%M"), closed.close, reason)
 
