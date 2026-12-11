@@ -94,7 +94,7 @@ class BotConfig:
         time_stop_bars=_env_int("TIME_STOP_BARS", 8),
         start_hour=_env_int("START_HOUR", 0),
         end_hour=_env_int("END_HOUR", 24),
-        fixed_lot=_env_float("FIXED_LOT", 0.5),
+        fixed_lot=_env_float("FIXED_LOT", 0.2),
         max_spread_usd=_env_float("MAX_SPREAD_USD", 0.60),
         max_trades_day=_env_int("MAX_TRADES_DAY", 0),  # 0 = no cap
     ))
