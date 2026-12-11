@@ -86,8 +86,8 @@ class BotConfig:
         min_rr=_env_float("MIN_RR", 1.2),
         sl_buffer=_env_float("SL_BUFFER", 0.20),
         time_stop_bars=_env_int("TIME_STOP_BARS", 8),
-        start_hour=_env_int("START_HOUR", 9),
-        end_hour=_env_int("END_HOUR", 20),
+        start_hour=_env_int("START_HOUR", 0),
+        end_hour=_env_int("END_HOUR", 24),
         fixed_lot=_env_float("FIXED_LOT", 0.5),
         max_spread_pts=_env_int("MAX_SPREAD_PTS", 60),
         max_trades_day=_env_int("MAX_TRADES_DAY", 4),
@@ -462,9 +462,6 @@ class Bot:
         self.bars.append(closed)
         self.bars = self.bars[-500:]
         new_bar_start = closed.time + timedelta(minutes=self.cfg.interval)
-        log.debug("Bar closed %s O=%.2f H=%.2f L=%.2f C=%.2f V=%.0f",
-                  closed.time, closed.open, closed.high, closed.low,
-                  closed.close, closed.volume)
         self._maybe_roll_day(new_bar_start)
         if self.position is not None:
             elapsed = bars_since_open(self.position["open_bar_start"],
@@ -473,8 +470,14 @@ class Bot:
                 log.info("Time stop: position open %d bars, closing",
                          elapsed)
                 self._close_position("Time stop (8 bar, harga tidak jalan)")
+            else:
+                log.info("Scan %s C=%.2f - posisi terbuka (bar %d/%d)",
+                         closed.time.strftime("%H:%M"), closed.close,
+                         elapsed, self.cfg.strategy.time_stop_bars)
             return
         if self.last_bid is None or self.last_ask is None:
+            log.info("Scan %s C=%.2f - nunggu tick harga",
+                     closed.time.strftime("%H:%M"), closed.close)
             return
         spread_pts = (self.last_ask - self.last_bid) / self.point
         day_start = self._day_start(new_bar_start)
@@ -483,6 +486,16 @@ class Bot:
             new_bar_start.hour, self.trades_today, self.cfg.strategy)
         if sig is not None:
             self._open_signal(sig, new_bar_start)
+        else:
+            cfg = self.cfg.strategy
+            if not (cfg.start_hour <= new_bar_start.hour < cfg.end_hour):
+                reason = (f"di luar jam trading "
+                          f"({cfg.start_hour:02d}:00-{cfg.end_hour:02d}:00 "
+                          f"{self.cfg.tz_name})")
+            else:
+                reason = "nggak ada setup sweep"
+            log.info("Scan %s C=%.2f - %s",
+                     closed.time.strftime("%H:%M"), closed.close, reason)
 
     def _maybe_roll_day(self, now_tz: datetime) -> None:
         if self.trades_day != now_tz.date():
@@ -638,6 +651,7 @@ class Bot:
 def main() -> int:
     logging.basicConfig(
         level=logging.INFO,
+        stream=sys.stdout,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S")
     cfg = BotConfig()
