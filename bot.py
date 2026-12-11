@@ -298,6 +298,14 @@ class Bot:
     def _count_trades_today(self) -> None:
         now = self._now_tz()
         day_start = self._day_start(now)
+        if (now - day_start).total_seconds() < 60:
+            # Day just started: the deals-history range would be empty
+            # (from == to) and Exness rejects it with HTTP 400 code 3004
+            # REQUEST_INVALID_TIME_RANGE. Nothing could have traded yet.
+            self.trades_today = 0
+            self.trades_day = day_start.date()
+            log.info("Trades today (deals history): %d", self.trades_today)
+            return
         try:
             items = self.client.get_deals_history(
                 day_start, now, deal_type="open",
