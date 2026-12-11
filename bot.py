@@ -37,8 +37,9 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from exness_client import ExnessApiError, ExnessClient, ExnessWS
-from strategy import (Candle, Signal, StrategyConfig, bars_since_open,
-                      evaluate_signal, fixed_lot, round_price)
+from strategy import (Candle, Signal, StrategyConfig, atr_wilder,
+                      bars_since_open, evaluate_signal, fixed_lot,
+                      round_price)
 import telegram_notify
 
 log = logging.getLogger("xau-sweep.bot")
@@ -75,18 +76,19 @@ class BotConfig:
         default_factory=lambda: _env_int("BOOTSTRAP_BARS", 300))
     strategy: StrategyConfig = field(default_factory=lambda: StrategyConfig(
         round_step=_env_float("ROUND_STEP", 5.0),
-        sweep_min=_env_float("SWEEP_MIN", 0.30),
+        sweep_min=_env_float("SWEEP_MIN", 0.15),
         sweep_max=_env_float("SWEEP_MAX", 2.50),
-        vol_mult=_env_float("VOL_MULT", 1.6),
+        vol_mult=_env_float("VOL_MULT", 1.2),
         vol_lookback=_env_int("VOL_LOOKBACK", 20),
-        wick_ratio=_env_float("WICK_RATIO", 0.5),
+        wick_ratio=_env_float("WICK_RATIO", 0.4),
         atr_period=_env_int("ATR_PERIOD", 14),
         atr_min=_env_float("ATR_MIN", 0.80),
-        atr_max=_env_float("ATR_MAX", 4.00),
+        atr_max=_env_float("ATR_MAX", 6.00),
         min_rr=_env_float("MIN_RR", 1.2),
         sl_buffer=_env_float("SL_BUFFER", 0.20),
         tp_flat=_env_float("TP_FLAT", 2.9),
         sl_flat=_env_float("SL_FLAT", 5.0),
+        require_vwap_side=_env_bool("REQUIRE_VWAP_SIDE", False),
         time_stop_bars=_env_int("TIME_STOP_BARS", 8),
         start_hour=_env_int("START_HOUR", 0),
         end_hour=_env_int("END_HOUR", 24),
@@ -490,10 +492,14 @@ class Bot:
             self._open_signal(sig, new_bar_start)
         else:
             cfg = self.cfg.strategy
+            atr = atr_wilder(self.bars, cfg.atr_period)
             if not (cfg.start_hour <= new_bar_start.hour < cfg.end_hour):
                 reason = (f"di luar jam trading "
                           f"({cfg.start_hour:02d}:00-{cfg.end_hour:02d}:00 "
                           f"{self.cfg.tz_name})")
+            elif atr is not None and not (cfg.atr_min <= atr <= cfg.atr_max):
+                reason = (f"ATR {atr:.2f} di luar "
+                          f"{cfg.atr_min:.2f}-{cfg.atr_max:.2f}")
             else:
                 reason = "nggak ada setup sweep"
             log.info("Scan %s C=%.2f - %s",
