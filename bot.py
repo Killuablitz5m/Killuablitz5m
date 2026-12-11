@@ -85,6 +85,8 @@ class BotConfig:
         atr_max=_env_float("ATR_MAX", 4.00),
         min_rr=_env_float("MIN_RR", 1.2),
         sl_buffer=_env_float("SL_BUFFER", 0.20),
+        tp_flat=_env_float("TP_FLAT", 2.9),
+        sl_flat=_env_float("SL_FLAT", 5.0),
         time_stop_bars=_env_int("TIME_STOP_BARS", 8),
         start_hour=_env_int("START_HOUR", 0),
         end_hour=_env_int("END_HOUR", 24),

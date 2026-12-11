@@ -57,11 +57,13 @@ class StrategyConfig:
     atr_max: float = 4.00
     min_rr: float = 1.2
     sl_buffer: float = 0.20
+    tp_flat: float = 0.0  # >0: flat TP distance from entry (price units)
+    sl_flat: float = 0.0  # >0: flat SL distance from entry (price units)
     time_stop_bars: int = 8
     start_hour: int = 9
     end_hour: int = 20
     fixed_lot: float = 0.5
-    max_spread_pts: int = 35
+    max_spread_pts: int = 60
     max_trades_day: int = 4
 
 
@@ -230,6 +232,11 @@ def evaluate_signal(
     if (cfg.sweep_min <= depth_buy <= cfg.sweep_max
             and c > level_buy and c > o and c < vwap
             and (min(o, c) - l) >= cfg.wick_ratio * rng):
+        if cfg.tp_flat > 0 and cfg.sl_flat > 0:
+            return Signal(side="buy", entry_price=ask, sl=ask - cfg.sl_flat,
+                          tp=ask + cfg.tp_flat, risk=cfg.sl_flat,
+                          level=level_buy, sweep_depth=depth_buy,
+                          vwap=vwap, atr=atr)
         sl = l - cfg.sl_buffer
         risk = ask - sl
         tp = vwap
@@ -245,6 +252,11 @@ def evaluate_signal(
     if (cfg.sweep_min <= depth_sell <= cfg.sweep_max
             and c < level_sell and c < o and c > vwap
             and (h - max(o, c)) >= cfg.wick_ratio * rng):
+        if cfg.tp_flat > 0 and cfg.sl_flat > 0:
+            return Signal(side="sell", entry_price=bid, sl=bid + cfg.sl_flat,
+                          tp=bid - cfg.tp_flat, risk=cfg.sl_flat,
+                          level=level_sell, sweep_depth=depth_sell,
+                          vwap=vwap, atr=atr)
         sl = h + cfg.sl_buffer
         risk = sl - bid
         tp = vwap
