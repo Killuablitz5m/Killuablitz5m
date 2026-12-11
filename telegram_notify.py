@@ -37,7 +37,7 @@ def format_start(symbol, interval, lot, dry_run, account_id,
         f"{mode}\n\n"
         f"📊 Pair: {symbol}\n"
         f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
-        "⚙️ Strategi: Hammer hijau BUY / Shooting star merah SELL\n"
+        "⚙️ Strategi: Hammer hijau BUY / Hammer merah SELL\n"
         f"📦 Lot: {lot} (fixed)\n"
         f"🏦 Akun: {account_id} (Exness platform)\n"
         f"🎯 TP: flat ${tp_flat}  |  🛑 SL: flat ${sl_flat}\n"
@@ -51,7 +51,7 @@ def format_entry(sig, lot, symbol, interval) -> str:
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
     side = "BUY 📈" if is_buy else "SELL 📉"
-    pattern = "hammer hijau" if is_buy else "shooting star merah"
+    pattern = "hammer hijau" if is_buy else "hammer merah"
     risk_usd = abs(sig.risk) * lot
     tp_dist = abs(sig.tp - sig.entry_price)
     tp_usd = tp_dist * lot

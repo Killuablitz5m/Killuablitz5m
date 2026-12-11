@@ -231,10 +231,19 @@ def evaluate_signal(
 
     o, h, l, c = sig.open, sig.high, sig.low, sig.close
 
+    # Hammer shape (both sides): long lower wick, and the wick above
+    # the head/body smaller than the body itself. Green = BUY,
+    # red = SELL. A doji / shooting star (long upper wick, tiny body)
+    # is not a hammer and never enters.
+    body = abs(c - o)
+    lower_wick = min(o, c) - l
+    upper_wick = h - max(o, c)
+    hammer = lower_wick >= cfg.wick_ratio * rng and upper_wick < body
+
     # --- BUY: green hammer (optionally sweeping a round level) ---
     level_buy = math.ceil(l / cfg.round_step - _EPS) * cfg.round_step
     depth_buy = level_buy - l
-    buy_ok = c > o and (min(o, c) - l) >= cfg.wick_ratio * rng
+    buy_ok = hammer and c > o
     if cfg.require_vwap_side:
         buy_ok = buy_ok and c < vwap
     if cfg.require_sweep:
@@ -255,10 +264,10 @@ def evaluate_signal(
                           vwap=vwap, atr=atr)
         return None  # pattern matched but MinRR failed -> no SELL check
 
-    # --- SELL: red shooting star (optionally sweeping a round level) ---
+    # --- SELL: red hammer (optionally sweeping a round level) ---
     level_sell = math.floor(h / cfg.round_step + _EPS) * cfg.round_step
     depth_sell = h - level_sell
-    sell_ok = c < o and (h - max(o, c)) >= cfg.wick_ratio * rng
+    sell_ok = hammer and c < o
     if cfg.require_vwap_side:
         sell_ok = sell_ok and c > vwap
     if cfg.require_sweep:
