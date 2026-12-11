@@ -207,7 +207,7 @@ def evaluate_signal(
         return None
     if spread_usd > cfg.max_spread_usd:
         return None
-    if trades_today >= cfg.max_trades_day:
+    if cfg.max_trades_day > 0 and trades_today >= cfg.max_trades_day:
         return None
 
     atr = atr_wilder(bars, cfg.atr_period)

@@ -96,7 +96,7 @@ class BotConfig:
         end_hour=_env_int("END_HOUR", 24),
         fixed_lot=_env_float("FIXED_LOT", 0.5),
         max_spread_usd=_env_float("MAX_SPREAD_USD", 0.60),
-        max_trades_day=_env_int("MAX_TRADES_DAY", 4),
+        max_trades_day=_env_int("MAX_TRADES_DAY", 0),  # 0 = no cap
     ))
 
 
@@ -194,7 +194,8 @@ class Bot:
         telegram_notify.notify(telegram_notify.format_start(
             cfg.symbol, cfg.interval, cfg.strategy.fixed_lot,
             cfg.dry_run, cfg.account_id,
-            cfg.strategy.tp_flat, cfg.strategy.sl_flat))
+            cfg.strategy.tp_flat, cfg.strategy.sl_flat,
+            cfg.strategy.max_trades_day))
         log.info("Startup complete: %d closed bars, trades today=%d, "
                  "position=%s", len(self.bars), self.trades_today,
                  bool(self.position))
@@ -504,7 +505,8 @@ class Bot:
                           f"{self.cfg.tz_name})")
             elif spread_usd > cfg.max_spread_usd:
                 reason = f"spread ${spread_usd:.2f} > ${cfg.max_spread_usd:.2f}"
-            elif self.trades_today >= cfg.max_trades_day:
+            elif (cfg.max_trades_day > 0
+                  and self.trades_today >= cfg.max_trades_day):
                 reason = (f"max trade hari ini "
                           f"({self.trades_today}/{cfg.max_trades_day})")
             elif (cfg.use_atr_filter and atr is not None

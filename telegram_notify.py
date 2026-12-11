@@ -28,7 +28,7 @@ def _now_wib() -> str:
 
 
 def format_start(symbol, interval, lot, dry_run, account_id,
-                 tp_flat, sl_flat) -> str:
+                 tp_flat, sl_flat, max_trades) -> str:
     mode = "🟡 DRY RUN — no real orders" if dry_run else "🔴 LIVE — REAL ACCOUNT"
     return (
         "🥇 *XAU HAMMER — EXNESS* 🥇\n"
@@ -41,7 +41,8 @@ def format_start(symbol, interval, lot, dry_run, account_id,
         f"📦 Lot: {lot} (fixed)\n"
         f"🏦 Akun: {account_id} (Exness platform)\n"
         f"🎯 TP: flat ${tp_flat}  |  🛑 SL: flat ${sl_flat}\n"
-        "⏳ Time stop: 8 bar  |  Max 4 trade/hari\n\n"
+        f"⏳ Time stop: 8 bar  |  "
+        f"{'Tanpa batas trade/hari' if not max_trades else f'Max {max_trades} trade/hari'}\n\n"
         "👀 Menunggu candle hammer…\n"
         f"🕐 {_now_wib()}"
     )
