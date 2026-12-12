@@ -68,6 +68,7 @@ class StrategyConfig:
     fixed_lot: float = 0.5
     max_spread_usd: float = 0.60  # spread cap in price units ($)
     max_trades_day: int = 4
+    min_wick_usd: float = 0.0  # main wick (lower BUY / upper SELL) min $
 
 
 @dataclass
@@ -241,8 +242,12 @@ def evaluate_signal(
     body = abs(c - o)
     lower_wick = min(o, c) - l
     upper_wick = h - max(o, c)
-    buy_hammer = lower_wick >= cfg.wick_ratio * rng and upper_wick < body
-    sell_hammer = upper_wick >= cfg.wick_ratio * rng and lower_wick < body
+    buy_hammer = (lower_wick >= cfg.wick_ratio * rng
+                  and lower_wick >= cfg.min_wick_usd
+                  and upper_wick < body)
+    sell_hammer = (upper_wick >= cfg.wick_ratio * rng
+                   and upper_wick >= cfg.min_wick_usd
+                   and lower_wick < body)
 
     # --- BUY: green hammer, head on top ---
     level_buy = math.ceil(l / cfg.round_step - _EPS) * cfg.round_step

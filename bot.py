@@ -81,6 +81,7 @@ class BotConfig:
         vol_mult=_env_float("VOL_MULT", 0.0),
         vol_lookback=_env_int("VOL_LOOKBACK", 20),
         wick_ratio=_env_float("WICK_RATIO", 0.4),
+        min_wick_usd=_env_float("MIN_WICK_USD", 1.0),
         atr_period=_env_int("ATR_PERIOD", 14),
         atr_min=_env_float("ATR_MIN", 0.80),
         atr_max=_env_float("ATR_MAX", 10.00),
@@ -262,22 +263,54 @@ class Bot:
         cfg = self.cfg
         n = min(cfg.bootstrap_bars, getattr(self, "_max_candles", 300))
         now = datetime.now(timezone.utc)
-        start = now - timedelta(minutes=(n + 5) * cfg.interval)
-        raw = self.client.get_candles(
-            cfg.symbol, f"M{cfg.interval}", start, to_dt=now,
-            price_type="both")
-        bars = []
-        for item in raw:
-            bar = self._parse_candle(item)
-            if bar is None:
-                continue
-            bar_start = _floor_bar(bar.time.astimezone(self.tz), cfg.interval)
-            if bar_start + timedelta(minutes=cfg.interval) <= \
-                    _floor_bar(self._now_tz(), cfg.interval):
-                bars.append(Candle(time=bar_start, open=bar.open,
-                                   high=bar.high, low=bar.low,
-                                   close=bar.close, volume=bar.volume))
-        bars.sort(key=lambda b: b.time)
+        # Normal lookback first (~25h for 300 M5 bars). After a weekend
+        # or holiday that window can contain NO candles at all: gold
+        # closes Fri ~21:58 UTC and reopens Sun ~23:02 UTC (~49h), and
+        # this runs only after _apply_condition stops waiting for the
+        # reopen, so a Saturday redeploy would otherwise start Monday
+        # with zero history and stay signal-blocked for ~22 bars
+        # (~110 min) while live ticks refill it. Retry with wider
+        # windows until enough bars come back. Windows stay under the
+        # API's 1000-candle range cap (82h of M5 = 984 slots); a wider
+        # result is only accepted when it is longer AND at least as
+        # fresh, so a truncated/oldest-first response can never
+        # replace better bars, and a failed wider request keeps the
+        # best result so far.
+        windows_minutes = [(n + 5) * cfg.interval, 48 * 60, 72 * 60,
+                           82 * 60]
+        bars: list[Candle] = []
+        for window in windows_minutes:
+            if len(bars) >= n:
+                break
+            start = now - timedelta(minutes=window)
+            try:
+                raw = self.client.get_candles(
+                    cfg.symbol, f"M{cfg.interval}", start, to_dt=now,
+                    price_type="both")
+            except ExnessApiError as e:
+                log.warning("Bootstrap lookback %d min failed (%s); "
+                            "keeping %d bars", window, e, len(bars))
+                break
+            fetched = []
+            for item in raw:
+                bar = self._parse_candle(item)
+                if bar is None:
+                    continue
+                bar_start = _floor_bar(bar.time.astimezone(self.tz),
+                                       cfg.interval)
+                if bar_start + timedelta(minutes=cfg.interval) <= \
+                        _floor_bar(self._now_tz(), cfg.interval):
+                    fetched.append(Candle(time=bar_start, open=bar.open,
+                                          high=bar.high, low=bar.low,
+                                          close=bar.close,
+                                          volume=bar.volume))
+            fetched.sort(key=lambda b: b.time)
+            if len(fetched) > len(bars) and (
+                    not bars or fetched[-1].time >= bars[-1].time):
+                if bars or window != windows_minutes[0]:
+                    log.info("Bootstrap lookback widened to %d min: "
+                             "%d closed bars", window, len(fetched))
+                bars = fetched
         self.bars = bars[-500:]
         if len(self.bars) < self.cfg.strategy.vol_lookback + 2:
             log.warning(
@@ -518,10 +551,12 @@ class Bot:
                 reason = (f"volume kurang ({closed.volume:.0f} < "
                           f"{cfg.vol_mult}x avg {avg_vol:.0f})")
             elif rng > 0:
-                lw = (min(closed.open, closed.close) - closed.low) / rng
-                uw = (closed.high - max(closed.open, closed.close)) / rng
-                reason = (f"nggak ada hammer (wick bawah {lw:.0%}, "
-                          f"atas {uw:.0%})")
+                lw_usd = min(closed.open, closed.close) - closed.low
+                uw_usd = closed.high - max(closed.open, closed.close)
+                lw = lw_usd / rng
+                uw = uw_usd / rng
+                reason = (f"nggak ada hammer (wick bawah {lw:.0%} "
+                          f"${lw_usd:.2f}, atas {uw:.0%} ${uw_usd:.2f})")
             else:
                 reason = "nggak ada hammer"
             log.info("Scan %s C=%.2f - %s",
@@ -635,8 +670,24 @@ class Bot:
             op_id = str(ack.get("operation_id", ""))
             result = self.client.wait_for_operation(op_id, timeout=30)
             log.info("Close %s: %s", pos_id, result.get("status"))
+            if result.get("status") != "confirmed":
+                # Not closed (yet): keep tracking the position so the
+                # next bar retries the time stop and no second entry
+                # opens on top of it. Reconcile will clear it if the
+                # server closed it anyway (TP/SL).
+                log.error("Close %s not confirmed (%s); position kept",
+                          pos_id, result.get("status"))
+                telegram_notify.notify(telegram_notify.format_reject(
+                    f"Close posisi belum terkonfirmasi "
+                    f"({result.get('status')}); bot tetap pegang posisi "
+                    f"dan coba lagi bar berikutnya", self.cfg.symbol))
+                return
         except ExnessApiError as e:
-            log.error("close_position failed: %s", e)
+            log.error("close_position failed: %s; position kept", e)
+            telegram_notify.notify(telegram_notify.format_reject(
+                f"Close posisi gagal: {e}; bot tetap pegang posisi "
+                f"dan coba lagi bar berikutnya", self.cfg.symbol))
+            return
         self.position = None
         telegram_notify.notify(
             telegram_notify.format_close(reason, self.cfg.symbol))
