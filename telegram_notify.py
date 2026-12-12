@@ -28,8 +28,12 @@ def _now_wib() -> str:
 
 
 def format_start(symbol, interval, lot, dry_run, account_id,
-                 tp_flat, sl_flat, max_trades) -> str:
+                 tp_flat, sl_flat, max_trades, balance_usc=None) -> str:
     mode = "🟡 DRY RUN — no real orders" if dry_run else "🔴 LIVE — REAL ACCOUNT"
+    balance_line = ""
+    if balance_usc is not None:
+        balance_line = (f"💵 Modal: {balance_usc:,.2f} USC "
+                        f"(≈ ${balance_usc / 100:,.2f})\n")
     return (
         "🥇 *XAU HAMMER — EXNESS* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
@@ -40,6 +44,7 @@ def format_start(symbol, interval, lot, dry_run, account_id,
         "⚙️ Strategi: Hammer hijau kepala di atas BUY / Hammer merah kepala di bawah SELL\n"
         f"📦 Lot: {lot} (fixed)\n"
         f"🏦 Akun: {account_id} (Exness platform)\n"
+        f"{balance_line}"
         f"🎯 TP: flat ${tp_flat}  |  🛑 SL: flat ${sl_flat}\n"
         f"⏳ Time stop: 8 bar  |  "
         f"{'Tanpa batas trade/hari' if not max_trades else f'Max {max_trades} trade/hari'}\n\n"
@@ -79,16 +84,30 @@ def format_entry(sig, lot, symbol, interval) -> str:
     )
 
 
-def format_close(reason, symbol, pnl_usd=None) -> str:
+def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
+                 kind=None) -> str:
+    """kind: 'tp' | 'sl' | 'time' | None (generic close)."""
+    titles = {
+        "tp": "🎯 *KENA TP* 🎯",
+        "sl": "🛑 *KENA SL* 🛑",
+        "time": "⏳ *TIME STOP* ⏳",
+    }
+    title = titles.get(kind, "🥇 *XAU HAMMER — POSISI DITUTUP* 🥇")
     pnl_line = ""
-    if pnl_usd is not None:
-        pnl_line = f"• PnL: ${pnl_usd:+,.2f}\n"
+    if pnl_usc is not None:
+        pnl_line = (f"• PnL: {pnl_usc:+,.2f} USC "
+                    f"(≈ ${pnl_usc / 100:+,.2f})\n")
+    balance_line = ""
+    if balance_usc is not None:
+        balance_line = (f"💵 *Modal tersisa: {balance_usc:,.2f} USC "
+                        f"(≈ ${balance_usc / 100:,.2f})*\n")
     return (
-        "🥇 *XAU HAMMER — POSISI DITUTUP* 🥇\n"
+        f"{title}\n"
         "━━━━━━━━━━━━━━━\n"
         f"📊 {symbol}\n"
         f"📌 Alasan: {reason}\n"
         f"{pnl_line}"
+        f"{balance_line}"
         f"🕐 {_now_wib()}"
     )
 

@@ -118,6 +118,27 @@ def _floor_bar(dt: datetime, interval: int) -> datetime:
     return dt - timedelta(minutes=dt.minute % interval)
 
 
+def _find_number(obj, keys) -> float | None:
+    """Depth-first search for the first numeric value under any of keys
+    (case-insensitive). API field names vary; stay defensive."""
+    wanted = {k.lower() for k in keys}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).lower() in wanted and isinstance(v, (int, float)) \
+                    and not isinstance(v, bool):
+                return float(v)
+        for v in obj.values():
+            found = _find_number(v, keys)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for v in obj:
+            found = _find_number(v, keys)
+            if found is not None:
+                return found
+    return None
+
+
 class Bot:
     def __init__(self, cfg: BotConfig):
         self.cfg = cfg
@@ -196,7 +217,8 @@ class Bot:
             cfg.symbol, cfg.interval, cfg.strategy.fixed_lot,
             cfg.dry_run, cfg.account_id,
             cfg.strategy.tp_flat, cfg.strategy.sl_flat,
-            cfg.strategy.max_trades_day))
+            cfg.strategy.max_trades_day,
+            balance_usc=self._fetch_balance_usc()))
         log.info("Startup complete: %d closed bars, trades today=%d, "
                  "position=%s", len(self.bars), self.trades_today,
                  bool(self.position))
@@ -420,13 +442,12 @@ class Bot:
             if str(pos.get("state", "open")) == "open":
                 mine = pos
                 break
+        closed_id = None
         with self._lock:
             if self.position and not mine:
                 log.info("Position %s no longer open (SL/TP hit)",
                          self.position["position_id"])
-                telegram_notify.notify(telegram_notify.format_close(
-                    "TP / SL kena (posisi tutup oleh server)",
-                    self.cfg.symbol))
+                closed_id = self.position["position_id"]
                 self.position = None
             elif mine and not self.position:
                 log.info("Found untracked open position %s; adopting",
@@ -442,6 +463,9 @@ class Bot:
                     "volume": str(mine.get("volume", "")),
                     "open_bar_start": open_bar,
                 }
+        if closed_id is not None:
+            self._notify_close("TP / SL kena (posisi tutup oleh server)",
+                               closed_id)
 
     # -- ticks / bars -----------------------------------------------------------
     def on_tick(self, msg: dict) -> None:
@@ -485,6 +509,7 @@ class Bot:
         positions = payload.get("positions") if isinstance(payload, dict) else None
         if not positions:
             return
+        closed_id = None
         with self._lock:
             if not self.position:
                 return
@@ -493,10 +518,11 @@ class Bot:
                         and str(pos.get("state")) == "closed":
                     log.info("Transaction event: position %s closed",
                              self.position["position_id"])
-                    telegram_notify.notify(telegram_notify.format_close(
-                        "TP / SL kena (posisi tutup oleh server)",
-                        self.cfg.symbol))
+                    closed_id = self.position["position_id"]
                     self.position = None
+        if closed_id is not None:
+            self._notify_close("TP / SL kena (posisi tutup oleh server)",
+                               closed_id)
 
     # -- bar close: time stop first, then signal ------------------------------
     def _on_bar_close(self, closed: Candle) -> None:
@@ -654,6 +680,47 @@ class Bot:
                 return str(pos.get("position_id"))
         return None
 
+    # -- close notification (TP/SL + remaining balance) ----------------------
+    def _fetch_balance_usc(self) -> float | None:
+        try:
+            acct = self.client.get_account()
+        except Exception as e:  # never let a notif break trading
+            log.warning("Balance fetch failed: %s", e)
+            return None
+        return _find_number(acct, ("balance", "equity", "free_margin",
+                                   "margin_free", "available_balance"))
+
+    def _fetch_close_pnl_usc(self, pos_id) -> float | None:
+        try:
+            now = datetime.now(timezone.utc)
+            items = self.client.get_deals_history(
+                now - timedelta(hours=6), now, deal_type="close",
+                instrument=self.cfg.symbol)
+        except Exception as e:
+            log.warning("Close-deal fetch failed: %s", e)
+            return None
+        for deal in items:
+            deal_pos = None
+            for key in ("position_id", "positionId", "position"):
+                if isinstance(deal, dict) and deal.get(key) is not None:
+                    deal_pos = str(deal[key])
+                    break
+            if deal_pos is not None and deal_pos == str(pos_id):
+                return _find_number(deal, ("profit", "pnl",
+                                           "realized_pnl", "net_profit"))
+        return None
+
+    def _notify_close(self, reason: str, pos_id, kind: str | None = None):
+        pnl = self._fetch_close_pnl_usc(pos_id) if pos_id else None
+        if kind is None and pnl is not None:
+            kind = "tp" if pnl > 0 else "sl" if pnl < 0 else None
+        balance = self._fetch_balance_usc()
+        log.info("Close notify: kind=%s pnl_usc=%s balance_usc=%s",
+                 kind, pnl, balance)
+        telegram_notify.notify(telegram_notify.format_close(
+            reason, self.cfg.symbol, pnl_usc=pnl,
+            balance_usc=balance, kind=kind))
+
     def _close_position(self, reason: str) -> None:
         if self.position is None:
             return
@@ -689,8 +756,7 @@ class Bot:
                 f"dan coba lagi bar berikutnya", self.cfg.symbol))
             return
         self.position = None
-        telegram_notify.notify(
-            telegram_notify.format_close(reason, self.cfg.symbol))
+        self._notify_close(reason, pos_id, kind="time")
 
     # -- main loop ---------------------------------------------------------------
     def run(self) -> None:
