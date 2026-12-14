@@ -407,6 +407,7 @@ class Bot:
             return
         if not self._snapshot_keys_logged:
             log.info("Snapshot keys: %s", sorted(snap.keys()))
+            log.info("Account state: %s", snap.get("account_state"))
             self._snapshot_keys_logged = True
         for pos in self._extract_positions(snap):
             if str(pos.get("instrument")) != self.cfg.symbol:
@@ -664,6 +665,13 @@ class Bot:
         if status != "confirmed":
             log.error("Order not confirmed: %s (%s)", status,
                       result.get("error_message") or result.get("error_code"))
+            log.info("Balance at reject: %s USC", self._fetch_balance_usc())
+            try:
+                snap = self.client.get_snapshot()
+                log.info("Account state at reject: %s",
+                         snap.get("account_state"))
+            except Exception as e:
+                log.warning("Snapshot at reject failed: %s", e)
             telegram_notify.notify(telegram_notify.format_reject(
                 f"Order tidak terkonfirmasi: {status}", cfg.symbol))
             # It may still have opened: reconcile immediately.
