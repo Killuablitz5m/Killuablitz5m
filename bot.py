@@ -81,7 +81,7 @@ class BotConfig:
         vol_mult=_env_float("VOL_MULT", 0.0),
         vol_lookback=_env_int("VOL_LOOKBACK", 20),
         wick_ratio=_env_float("WICK_RATIO", 0.4),
-        min_wick_usd=_env_float("MIN_WICK_USD", 1.0),
+        min_wick_usd=_env_float("MIN_WICK_USD", 0.0),
         align_tol_usd=_env_float("ALIGN_TOL_USD", 0.30),
         require_first_color=_env_bool("REQUIRE_FIRST_COLOR", True),
         atr_period=_env_int("ATR_PERIOD", 14),
