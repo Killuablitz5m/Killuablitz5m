@@ -89,7 +89,7 @@ class BotConfig:
         atr_max=_env_float("ATR_MAX", 10.00),
         min_rr=_env_float("MIN_RR", 1.2),
         sl_buffer=_env_float("SL_BUFFER", 0.20),
-        tp_flat=_env_float("TP_FLAT", 2.9),
+        tp_flat=_env_float("TP_FLAT", 5.0),
         sl_flat=_env_float("SL_FLAT", 5.0),
         require_vwap_side=_env_bool("REQUIRE_VWAP_SIDE", False),
         require_sweep=_env_bool("REQUIRE_SWEEP", False),
