@@ -82,6 +82,8 @@ class BotConfig:
         vol_lookback=_env_int("VOL_LOOKBACK", 20),
         wick_ratio=_env_float("WICK_RATIO", 0.4),
         min_wick_usd=_env_float("MIN_WICK_USD", 1.0),
+        align_tol_usd=_env_float("ALIGN_TOL_USD", 0.30),
+        require_first_color=_env_bool("REQUIRE_FIRST_COLOR", True),
         atr_period=_env_int("ATR_PERIOD", 14),
         atr_min=_env_float("ATR_MIN", 0.80),
         atr_max=_env_float("ATR_MAX", 10.00),
@@ -576,15 +578,25 @@ class Bot:
                   and closed.volume < cfg.vol_mult * avg_vol):
                 reason = (f"volume kurang ({closed.volume:.0f} < "
                           f"{cfg.vol_mult}x avg {avg_vol:.0f})")
-            elif rng > 0:
-                lw_usd = min(closed.open, closed.close) - closed.low
-                uw_usd = closed.high - max(closed.open, closed.close)
-                lw = lw_usd / rng
-                uw = uw_usd / rng
-                reason = (f"nggak ada hammer (wick bawah {lw:.0%} "
-                          f"${lw_usd:.2f}, atas {uw:.0%} ${uw_usd:.2f})")
+            elif len(self.bars) >= 3:
+                c1, c2, c3 = self.bars[-3], self.bars[-2], self.bars[-1]
+                cols = "".join("H" if b.close > b.open else
+                               "M" if b.close < b.open else "D"
+                               for b in (c1, c2, c3))
+                align_b = abs(min(c2.open, c2.close)
+                              - min(c3.open, c3.close))
+                align_s = abs(max(c2.open, c2.close)
+                              - max(c3.open, c3.close))
+                lw2 = min(c2.open, c2.close) - c2.low
+                lw3 = min(c3.open, c3.close) - c3.low
+                uw2 = c2.high - max(c2.open, c2.close)
+                uw3 = c3.high - max(c3.open, c3.close)
+                reason = (f"nggak ada setup alignment (warna {cols}, "
+                          f"sejajar bawah ${align_b:.2f} wick bwh "
+                          f"${lw2:.2f}v${lw3:.2f}, sejajar atas "
+                          f"${align_s:.2f} wick ats ${uw2:.2f}v${uw3:.2f})")
             else:
-                reason = "nggak ada hammer"
+                reason = "history candle kurang"
             log.info("Scan %s C=%.2f - %s",
                      closed.time.strftime("%H:%M"), closed.close, reason)
 

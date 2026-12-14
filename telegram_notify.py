@@ -35,20 +35,20 @@ def format_start(symbol, interval, lot, dry_run, account_id,
         balance_line = (f"💵 Modal: {balance_usc:,.2f} USC "
                         f"(≈ ${balance_usc / 100:,.2f})\n")
     return (
-        "🥇 *XAU HAMMER — EXNESS* 🥇\n"
+        "🥇 *XAU ALIGNMENT — EXNESS* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         "🤖 Bot online & siap tempur\n"
         f"{mode}\n\n"
         f"📊 Pair: {symbol}\n"
         f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
-        "⚙️ Strategi: Hammer hijau kepala di atas BUY / Hammer merah kepala di bawah SELL\n"
+        "⚙️ Strategi: Alignment 4 candle — badan bawah sejajar + wick merah panjang BUY / badan atas sejajar + wick hijau panjang SELL\n"
         f"📦 Lot: {lot} (fixed)\n"
         f"🏦 Akun: {account_id} (Exness platform)\n"
         f"{balance_line}"
         f"🎯 TP: flat ${tp_flat}  |  🛑 SL: flat ${sl_flat}\n"
         f"⏳ Time stop: 8 bar  |  "
         f"{'Tanpa batas trade/hari' if not max_trades else f'Max {max_trades} trade/hari'}\n\n"
-        "👀 Menunggu candle hammer…\n"
+        "👀 Menunggu setup alignment…\n"
         f"🕐 {_now_wib()}"
     )
 
@@ -57,14 +57,15 @@ def format_entry(sig, lot, symbol, interval) -> str:
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
     side = "BUY 📈" if is_buy else "SELL 📉"
-    pattern = ("hammer hijau kepala di atas" if is_buy
-               else "hammer merah kepala di bawah")
+    pattern = ("badan bawah sejajar, wick bawah merah lebih panjang"
+               if is_buy else
+               "badan atas sejajar, wick atas hijau lebih panjang")
     risk_usd = abs(sig.risk) * lot
     tp_dist = abs(sig.tp - sig.entry_price)
     tp_usd = tp_dist * lot
     rr = tp_dist / sig.risk if sig.risk else 0
     return (
-        "🥇 *XAU HAMMER — ENTRY* 🥇\n"
+        "🥇 *XAU ALIGNMENT — ENTRY* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"{emoji} *{side}  {symbol}*\n"
         f"📌 Sinyal: {pattern}\n"
@@ -92,7 +93,7 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
         "sl": "🛑 *KENA SL* 🛑",
         "time": "⏳ *TIME STOP* ⏳",
     }
-    title = titles.get(kind, "🥇 *XAU HAMMER — POSISI DITUTUP* 🥇")
+    title = titles.get(kind, "🥇 *XAU ALIGNMENT — POSISI DITUTUP* 🥇")
     pnl_line = ""
     if pnl_usc is not None:
         pnl_line = (f"• PnL: {pnl_usc:+,.2f} USC "
@@ -114,7 +115,7 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
 
 def format_reject(reason, symbol) -> str:
     return (
-        "🥇 *XAU HAMMER — DITOLAK* 🥇\n"
+        "🥇 *XAU ALIGNMENT — DITOLAK* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"📊 {symbol}\n"
         f"📌 {reason}\n"

@@ -68,7 +68,9 @@ class StrategyConfig:
     fixed_lot: float = 0.5
     max_spread_usd: float = 0.60  # spread cap in price units ($)
     max_trades_day: int = 4
-    min_wick_usd: float = 0.0  # main wick (lower BUY / upper SELL) min $
+    min_wick_usd: float = 0.0  # long wick (red BUY / green SELL) min $
+    align_tol_usd: float = 0.30  # body-edge alignment tolerance ($)
+    require_first_color: bool = True  # candle 1 same color as candle 2
 
 
 @dataclass
@@ -184,6 +186,14 @@ def in_trading_hours(hour: int, start_hour: int = 9, end_hour: int = 20) -> bool
 _EPS = 1e-9
 
 
+def _lower_wick(b: Candle) -> float:
+    return min(b.open, b.close) - b.low
+
+
+def _upper_wick(b: Candle) -> float:
+    return b.high - max(b.open, b.close)
+
+
 def evaluate_signal(
     bars: list[Candle],
     day_start: datetime,
@@ -194,15 +204,22 @@ def evaluate_signal(
     trades_today: int,
     cfg: StrategyConfig | None = None,
 ) -> Signal | None:
-    """Evaluate the last closed bar (``bars[-1]``) for a sweep setup.
+    """Body-alignment 4-candle sequence (user guide, locked 2026-12-14).
 
-    Returns a :class:`Signal` when every MQL5 condition passes, else
-    None.  The BUY block is checked first exactly like the MQL5 code:
-    when the BUY *pattern* matches, the function returns after the
-    MinRR check (it does not fall through to the SELL check).
+    bars[-3], bars[-2], bars[-1] are candles 1-3 (closed); entry is at
+    the open of candle 4, i.e. the current bid/ask.
+
+    BUY:  candle 2 red, candle 3 green (candle 1 red when required),
+          body BOTTOMS of candles 2-3 aligned within align_tol_usd,
+          red lower wick LONGER than green lower wick and at least
+          min_wick_usd.
+    SELL: candle 2 green, candle 3 red (candle 1 green when required),
+          body TOPS aligned, green upper wick longer than red upper
+          wick and at least min_wick_usd.
+    Wick comparison reversed -> NO ENTRY (guide's bottom panels).
     """
     cfg = cfg or StrategyConfig()
-    if len(bars) < cfg.vol_lookback + 2:
+    if len(bars) < 3:
         return None
     if not in_trading_hours(hour, cfg.start_hour, cfg.end_hour):
         return None
@@ -211,91 +228,45 @@ def evaluate_signal(
     if cfg.max_trades_day > 0 and trades_today >= cfg.max_trades_day:
         return None
 
-    atr = atr_wilder(bars, cfg.atr_period)
-    if cfg.use_atr_filter and (atr is None or atr < cfg.atr_min
-                               or atr > cfg.atr_max):
-        return None
-    atr = atr or 0.0
-
-    sig = bars[-1]
-    rng = sig.high - sig.low
-    if rng <= 0:
-        return None
-
-    avg_vol = avg_volume(bars, cfg.vol_lookback)
-    if avg_vol is None or sig.volume < cfg.vol_mult * avg_vol:
-        return None
-
+    atr = atr_wilder(bars, cfg.atr_period) or 0.0
     vwap = session_vwap(bars, day_start)
-    if vwap <= 0:
-        return None
+    c1, c2, c3 = bars[-3], bars[-2], bars[-1]
 
-    o, h, l, c = sig.open, sig.high, sig.low, sig.close
-
-    # Hammer shapes, locked with the user 2026-12-12:
-    #   BUY  = green, head/body on TOP, long lower wick, and any wick
-    #          above the head smaller than the body.
-    #   SELL = red, head/body at BOTTOM, long upper wick, and any wick
-    #          below the head smaller than the body.
-    # Never enter: red head-on-top, green head-at-bottom, or a doji
-    # (tiny body, opposite wick longer than the body).
-    body = abs(c - o)
-    lower_wick = min(o, c) - l
-    upper_wick = h - max(o, c)
-    buy_hammer = (lower_wick >= cfg.wick_ratio * rng
-                  and lower_wick >= cfg.min_wick_usd
-                  and upper_wick < body)
-    sell_hammer = (upper_wick >= cfg.wick_ratio * rng
-                   and upper_wick >= cfg.min_wick_usd
-                   and lower_wick < body)
-
-    # --- BUY: green hammer, head on top ---
-    level_buy = math.ceil(l / cfg.round_step - _EPS) * cfg.round_step
-    depth_buy = level_buy - l
-    buy_ok = buy_hammer and c > o
-    if cfg.require_vwap_side:
-        buy_ok = buy_ok and c < vwap
-    if cfg.require_sweep:
-        buy_ok = (buy_ok and cfg.sweep_min <= depth_buy <= cfg.sweep_max
-                  and c > level_buy)
-    if buy_ok:
+    def flat_or_fallback(side, entry, sl_fallback):
         if cfg.tp_flat > 0 and cfg.sl_flat > 0:
-            return Signal(side="buy", entry_price=ask, sl=ask - cfg.sl_flat,
-                          tp=ask + cfg.tp_flat, risk=cfg.sl_flat,
-                          level=level_buy, sweep_depth=depth_buy,
-                          vwap=vwap, atr=atr)
-        sl = l - cfg.sl_buffer
-        risk = ask - sl
-        tp = vwap
-        if risk > 0 and (tp - ask) >= cfg.min_rr * risk:
-            return Signal(side="buy", entry_price=ask, sl=sl, tp=tp,
-                          risk=risk, level=level_buy, sweep_depth=depth_buy,
-                          vwap=vwap, atr=atr)
-        return None  # pattern matched but MinRR failed -> no SELL check
+            if side == "buy":
+                return entry - cfg.sl_flat, entry + cfg.tp_flat, cfg.sl_flat
+            return entry + cfg.sl_flat, entry - cfg.tp_flat, cfg.sl_flat
+        risk = abs(entry - sl_fallback)
+        tp = entry + cfg.min_rr * risk if side == "buy" \
+            else entry - cfg.min_rr * risk
+        return sl_fallback, tp, risk
 
-    # --- SELL: red hammer, head at bottom ---
-    level_sell = math.floor(h / cfg.round_step + _EPS) * cfg.round_step
-    depth_sell = h - level_sell
-    sell_ok = sell_hammer and c < o
-    if cfg.require_vwap_side:
-        sell_ok = sell_ok and c > vwap
-    if cfg.require_sweep:
-        sell_ok = (sell_ok and cfg.sweep_min <= depth_sell <= cfg.sweep_max
-                   and c < level_sell)
-    if sell_ok:
-        if cfg.tp_flat > 0 and cfg.sl_flat > 0:
-            return Signal(side="sell", entry_price=bid, sl=bid + cfg.sl_flat,
-                          tp=bid - cfg.tp_flat, risk=cfg.sl_flat,
-                          level=level_sell, sweep_depth=depth_sell,
-                          vwap=vwap, atr=atr)
-        sl = h + cfg.sl_buffer
-        risk = sl - bid
-        tp = vwap
-        if risk > 0 and (bid - tp) >= cfg.min_rr * risk:
-            return Signal(side="sell", entry_price=bid, sl=sl, tp=tp,
-                          risk=risk, level=level_sell,
-                          sweep_depth=depth_sell, vwap=vwap, atr=atr)
-        return None
+    # --- BUY: red -> green, body bottoms aligned, red wick longer ---
+    buy_ok = (c2.close < c2.open and c3.close > c3.open
+              and (not cfg.require_first_color or c1.close < c1.open))
+    align_buy = abs(min(c2.open, c2.close) - min(c3.open, c3.close))
+    if buy_ok and align_buy <= cfg.align_tol_usd \
+            and _lower_wick(c2) > _lower_wick(c3) \
+            and _lower_wick(c2) >= cfg.min_wick_usd:
+        sl, tp, risk = flat_or_fallback("buy", ask, c2.low - cfg.sl_buffer)
+        return Signal(side="buy", entry_price=ask, sl=sl, tp=tp, risk=risk,
+                      level=min(c3.open, c3.close),
+                      sweep_depth=_lower_wick(c2) - _lower_wick(c3),
+                      vwap=vwap, atr=atr)
+
+    # --- SELL: green -> red, body tops aligned, green wick longer ---
+    sell_ok = (c2.close > c2.open and c3.close < c3.open
+               and (not cfg.require_first_color or c1.close > c1.open))
+    align_sell = abs(max(c2.open, c2.close) - max(c3.open, c3.close))
+    if sell_ok and align_sell <= cfg.align_tol_usd \
+            and _upper_wick(c2) > _upper_wick(c3) \
+            and _upper_wick(c2) >= cfg.min_wick_usd:
+        sl, tp, risk = flat_or_fallback("sell", bid, c2.high + cfg.sl_buffer)
+        return Signal(side="sell", entry_price=bid, sl=sl, tp=tp, risk=risk,
+                      level=max(c3.open, c3.close),
+                      sweep_depth=_upper_wick(c2) - _upper_wick(c3),
+                      vwap=vwap, atr=atr)
 
     return None
 
