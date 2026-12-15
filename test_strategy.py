@@ -161,6 +161,33 @@ def test_helpers():
     print("PASS atr/vwap/avg-volume helpers")
 
 
+def test_thin_doji_filter():
+    # Both candle 2 & 3 thin doji, bottoms aligned -> no BUY.
+    bars = history()
+    bars.append(bar(25, 3710.0, 3710.2, 3709.7, 3709.2))
+    bars.append(bar(26, 3708.68, 3709.3, 3707.4, 3708.60))  # body 0.08/1.9
+    bars.append(bar(27, 3708.60, 3709.4, 3708.3, 3708.68))  # body 0.08/1.1
+    assert ev(bars, 3708.68, 3709.03) is None
+    # Only candle 2 doji -> still no BUY.
+    bars = buy_setup()
+    bars[-2] = bar(26, 3708.68, 3709.4, 3707.4, 3708.60)
+    assert ev(bars, 3709.30, 3709.65) is None
+    # Only candle 3 doji -> still no BUY.
+    bars = buy_setup()
+    bars[-1] = bar(27, 3708.60, 3709.4, 3708.3, 3708.68)
+    assert ev(bars, 3708.68, 3709.03) is None
+    # Sell side: candle 2 thin doji -> no SELL.
+    bars = sell_setup()
+    bars[-2] = bar(26, 3709.32, 3710.6, 3708.6, 3709.40)
+    assert ev(bars, 3708.70, 3709.05) is None
+    # Body just above 10% of range -> passes.
+    bars = buy_setup()
+    bars[-2] = bar(26, 3708.85, 3709.4, 3707.4, 3708.60)  # body 0.25/2.0
+    sig = ev(bars, 3709.30, 3709.65)
+    assert sig is not None and sig.side == "buy"
+    print("PASS thin-doji filter (either candle 2 or 3 blocks)")
+
+
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and callable(v)]
 

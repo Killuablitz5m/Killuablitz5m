@@ -84,6 +84,7 @@ class BotConfig:
         min_wick_usd=_env_float("MIN_WICK_USD", 0.0),
         align_tol_usd=_env_float("ALIGN_TOL_USD", 0.30),
         require_first_color=_env_bool("REQUIRE_FIRST_COLOR", True),
+        doji_body_ratio=_env_float("DOJI_BODY_RATIO", 0.10),
         atr_period=_env_int("ATR_PERIOD", 14),
         atr_min=_env_float("ATR_MIN", 0.80),
         atr_max=_env_float("ATR_MAX", 10.00),

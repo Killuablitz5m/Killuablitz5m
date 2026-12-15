@@ -71,6 +71,7 @@ class StrategyConfig:
     min_wick_usd: float = 0.0  # long wick (red BUY / green SELL) min $
     align_tol_usd: float = 0.30  # body-edge alignment tolerance ($)
     require_first_color: bool = True  # candle 1 same color as candle 2
+    doji_body_ratio: float = 0.10  # body <= ratio*range = thin doji
 
 
 @dataclass
@@ -194,6 +195,11 @@ def _upper_wick(b: Candle) -> float:
     return b.high - max(b.open, b.close)
 
 
+def _is_thin_doji(b: Candle, ratio: float) -> bool:
+    rng = b.high - b.low
+    return rng > 0 and abs(b.close - b.open) <= ratio * rng
+
+
 def evaluate_signal(
     bars: list[Candle],
     day_start: datetime,
@@ -231,6 +237,12 @@ def evaluate_signal(
     atr = atr_wilder(bars, cfg.atr_period) or 0.0
     vwap = session_vwap(bars, day_start)
     c1, c2, c3 = bars[-3], bars[-2], bars[-1]
+    # Thin-doji filter (user rule 2026-12-15): if candle 2 OR candle 3
+    # is a thin doji (weak momentum), no entry even when aligned.
+    if cfg.doji_body_ratio > 0 and (
+            _is_thin_doji(c2, cfg.doji_body_ratio)
+            or _is_thin_doji(c3, cfg.doji_body_ratio)):
+        return None
 
     def flat_or_fallback(side, entry, sl_fallback):
         if cfg.tp_flat > 0 and cfg.sl_flat > 0:
