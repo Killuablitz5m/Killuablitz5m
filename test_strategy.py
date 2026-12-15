@@ -32,7 +32,7 @@ def history(n=25, mid=3711.0):
 
 def cfg(**kw):
     base = dict(tp_flat=2.9, sl_flat=5.0, start_hour=0, end_hour=24,
-                max_trades_day=0, min_wick_usd=1.0, align_tol_usd=0.30,
+                max_trades_day=0, min_wick_usd=0.0, align_tol_usd=0.30,
                 require_first_color=True)
     base.update(kw)
     return StrategyConfig(**base)
@@ -40,17 +40,17 @@ def cfg(**kw):
 
 def buy_setup():
     bars = history()
-    bars.append(bar(25, 3710.0, 3710.2, 3709.7, 3709.2))   # c1 red
-    bars.append(bar(26, 3709.2, 3709.4, 3707.4, 3708.6))   # c2 red, lw 1.2
-    bars.append(bar(27, 3708.6, 3709.5, 3708.3, 3709.3))   # c3 green, lw 0.3
+    bars.append(bar(25, 3710.4, 3710.6, 3709.2, 3709.4))   # c1 red, body 1.0
+    bars.append(bar(26, 3709.4, 3709.6, 3707.4, 3708.6))   # c2 red, body 0.8, lw 1.2
+    bars.append(bar(27, 3708.6, 3709.7, 3708.3, 3709.5))   # c3 green, body 0.9, lw 0.3
     return bars
 
 
 def sell_setup():
     bars = history()
-    bars.append(bar(25, 3708.0, 3709.1, 3707.8, 3708.8))   # c1 green
-    bars.append(bar(26, 3708.8, 3710.6, 3708.6, 3709.4))   # c2 green, uw 1.2
-    bars.append(bar(27, 3709.4, 3709.7, 3708.5, 3708.7))   # c3 red, uw 0.3
+    bars.append(bar(25, 3707.8, 3709.0, 3707.6, 3708.8))   # c1 green, body 1.0
+    bars.append(bar(26, 3708.8, 3710.8, 3708.6, 3709.6))   # c2 green, body 0.8, uw 1.2
+    bars.append(bar(27, 3709.6, 3709.9, 3708.5, 3708.7))   # c3 red, body 0.9, uw 0.3
     return bars
 
 
@@ -104,19 +104,22 @@ def test_not_aligned_no_entry():
 
 def test_align_within_tolerance_passes():
     bars = buy_setup()
-    bars[-1] = bar(27, 3708.85, 3709.7, 3708.55, 3709.5)  # off by 0.25
+    bars[-1] = bar(27, 3708.85, 3709.95, 3708.55, 3709.75)  # off by 0.25, body 0.9
     sig = ev(bars, 3709.50, 3709.85)
     assert sig is not None and sig.side == "buy"
     print("PASS alignment within $0.30 tolerance")
 
 
-def test_min_wick_rejects_tiny():
+def test_no_min_wick():
+    # Min-wick $1 was a hammer-era rule, removed 2026-12-14: a $0.5 long
+    # wick that is still longer than the opposite wick must enter.
     bars = history()
-    bars.append(bar(25, 3710.0, 3710.2, 3709.7, 3709.2))
-    bars.append(bar(26, 3709.2, 3709.4, 3708.1, 3708.6))   # red lw 0.5 < 1
-    bars.append(bar(27, 3708.6, 3709.5, 3708.3, 3709.3))   # green lw 0.3
-    assert ev(bars, 3709.30, 3709.65) is None
-    print("PASS long wick under $1 -> no entry")
+    bars.append(bar(25, 3710.4, 3710.6, 3709.2, 3709.4))
+    bars.append(bar(26, 3709.4, 3709.6, 3708.1, 3708.6))   # red lw 0.5
+    bars.append(bar(27, 3708.6, 3709.7, 3708.3, 3709.5))   # green lw 0.3
+    sig = ev(bars, 3709.50, 3709.85)
+    assert sig is not None and sig.side == "buy"
+    print("PASS no minimum wick (hammer-era rule removed)")
 
 
 def test_first_candle_color_required():
@@ -180,12 +183,32 @@ def test_thin_doji_filter():
     bars = sell_setup()
     bars[-2] = bar(26, 3709.32, 3710.6, 3708.6, 3709.40)
     assert ev(bars, 3708.70, 3709.05) is None
-    # Body just above 10% of range -> passes.
+    # Body above 10% of range and >= $0.8 -> passes.
     bars = buy_setup()
-    bars[-2] = bar(26, 3708.85, 3709.4, 3707.4, 3708.60)  # body 0.25/2.0
+    bars[-2] = bar(26, 3709.45, 3709.45, 3707.45, 3708.60)  # body 0.85/2.0
     sig = ev(bars, 3709.30, 3709.65)
     assert sig is not None and sig.side == "buy"
     print("PASS thin-doji filter (either candle 2 or 3 blocks)")
+
+
+def test_min_body_filter():
+    # Candle 1 body $0.5 < $0.8 -> no BUY even though setup is valid.
+    bars = buy_setup()
+    bars[-3] = bar(25, 3709.9, 3710.1, 3709.2, 3709.4)
+    assert ev(bars, 3709.50, 3709.85) is None
+    # Candle 2 body $0.79 < $0.8 -> no BUY.
+    bars = buy_setup()
+    bars[-2] = bar(26, 3709.39, 3709.6, 3707.4, 3708.60)
+    assert ev(bars, 3709.50, 3709.85) is None
+    # Candle 3 body $0.5 < $0.8 -> no BUY.
+    bars = buy_setup()
+    bars[-1] = bar(27, 3708.6, 3709.3, 3708.3, 3709.1)
+    assert ev(bars, 3709.10, 3709.45) is None
+    # Sell side: candle 1 body $0.5 -> no SELL.
+    bars = sell_setup()
+    bars[-3] = bar(25, 3708.3, 3709.0, 3708.1, 3708.8)
+    assert ev(bars, 3708.70, 3709.05) is None
+    print("PASS min body $0.8 on candles 1, 2, 3")
 
 
 TESTS = [v for k, v in sorted(globals().items())

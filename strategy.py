@@ -72,6 +72,7 @@ class StrategyConfig:
     align_tol_usd: float = 0.30  # body-edge alignment tolerance ($)
     require_first_color: bool = True  # candle 1 same color as candle 2
     doji_body_ratio: float = 0.10  # body <= ratio*range = thin doji
+    min_body_usd: float = 0.8  # each of candles 1-3 body must be >= this
 
 
 @dataclass
@@ -242,6 +243,12 @@ def evaluate_signal(
     if cfg.doji_body_ratio > 0 and (
             _is_thin_doji(c2, cfg.doji_body_ratio)
             or _is_thin_doji(c3, cfg.doji_body_ratio)):
+        return None
+    # Minimum body (user rule 2026-12-15): candles 1, 2 and 3 must each
+    # have a body of at least $0.8, otherwise no entry.
+    if cfg.min_body_usd > 0 and any(
+            abs(c.close - c.open) < cfg.min_body_usd - 1e-9
+            for c in (c1, c2, c3)):
         return None
 
     def flat_or_fallback(side, entry, sl_fallback):
