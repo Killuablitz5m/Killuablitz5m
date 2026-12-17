@@ -1362,7 +1362,9 @@ class Bot:
                       now.day: {"pnl": 100.0, "trades": 2}}
             cal = chart_card.render_profit_calendar_png(
                 now.year, now.month, sample, symbol=self.cfg.symbol,
-                wallpaper_path=WALLPAPER_PATH, today=now.date())
+                wallpaper_path=WALLPAPER_PATH, today=now.date(),
+                start_day=15 if (now.year, now.month) == (2026, 12)
+                else 1)
             telegram_notify.send_photo(
                 cal, caption="🗓️ Contoh profit calendar "
                              "(data asli: /kalender)",

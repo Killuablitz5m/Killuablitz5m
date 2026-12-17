@@ -214,7 +214,7 @@ def _background(w: int, h: int, wallpaper_path=None) -> Image.Image:
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
     for yy in range(h):
-        alpha = int(46 + 74 * (yy / h))
+        alpha = int(24 + 52 * (yy / h))
         od.line([(0, yy), (w, yy)], fill=(8, 10, 16, alpha))
     return Image.alpha_composite(img.convert("RGBA"), overlay)
 
@@ -225,15 +225,15 @@ def _frosted(img: Image.Image, box, radius: int = 48):
     a soft top highlight. Returns a draw handle on ``img``."""
     x0, y0, x1, y1 = [int(v) for v in box]
     region = img.crop((x0, y0, x1, y1)).convert("RGB")
-    region = region.filter(ImageFilter.GaussianBlur(30))
-    region = ImageEnhance.Brightness(region).enhance(0.72)
-    region = ImageEnhance.Color(region).enhance(1.15)
-    tint = Image.new("RGBA", region.size, (255, 255, 255, 22))
+    region = region.filter(ImageFilter.GaussianBlur(22))
+    region = ImageEnhance.Brightness(region).enhance(0.86)
+    region = ImageEnhance.Color(region).enhance(1.12)
+    tint = Image.new("RGBA", region.size, (255, 255, 255, 14))
     region = Image.alpha_composite(region.convert("RGBA"), tint)
     mask = Image.new("L", region.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle(
         [0, 0, region.width - 1, region.height - 1],
-        radius=radius, fill=255)
+        radius=radius, fill=196)  # translucent: wallpaper shows through
     img.paste(region, (x0, y0), mask)
     d = ImageDraw.Draw(img)
     d.rounded_rectangle(box, radius=radius,
@@ -268,9 +268,9 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
     kind_label = {"tp": "Kena TP", "sl": "Kena SL", "time": "Time stop",
                   "day": "PnL hari ini"}.get(kind, "Posisi ditutup")
 
-    box = [72, 132, W - 72, H - 132]
+    box = [92, 164, W - 92, H - 164]
     d = _frosted(img, box, radius=52)
-    left, right = 148, W - 148
+    left, right = 164, W - 164
 
     # top row: symbol left, kind pill right (translucent)
     meta = "  ·  ".join(x for x in (
@@ -369,7 +369,7 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
     accent = (SOFT_GREEN if total > 0
               else SOFT_RED if total < 0 else SOFT_GOLD)
 
-    box = [56, 64, W - 56, H - 64]
+    box = [72, 84, W - 72, H - 84]
     d = _frosted(img, box, radius=52)
     left, right = 128, W - 128
 
