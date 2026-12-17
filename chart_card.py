@@ -52,9 +52,19 @@ def _text_w(draw: ImageDraw.ImageDraw, text: str, font) -> float:
     return box[2] - box[0]
 
 
+def _bold(draw, xy_text, font=None, fill=None, width=1, text=None):
+    # call sites pass ((x, y), "text") or (x, y) + text=
+    if text is None:
+        xy, text = xy_text
+    else:
+        xy = xy_text
+    draw.text(xy, text, font=font, fill=fill,
+              stroke_width=width, stroke_fill=fill)
+
+
 def _center(draw, cx, y, text, font, fill):
     draw.text((cx - _text_w(draw, text, font) / 2, y), text,
-              font=font, fill=fill)
+              font=font, fill=fill, stroke_width=1, stroke_fill=fill)
 
 
 def _dashed(draw, x0, x1, y, fill, dash=14, gap=9, width=2):
@@ -179,25 +189,26 @@ def save_wallpaper(image_bytes: bytes, path: str) -> tuple[int, int]:
 
 # Liquid-glass palette: soft, muted, lots of air. The user rejected
 # the ornate version as "terlalu lebay" -- keep this minimal.
-SOFT_GREEN = (94, 214, 164)
-SOFT_RED = (255, 122, 112)
-SOFT_GOLD = (232, 197, 116)
-INK = (245, 247, 250)
-INK2 = (196, 204, 218)   # secondary text
-INK3 = (150, 160, 178)   # tertiary text
+SOFT_GREEN = (0, 138, 88)
+SOFT_RED = (204, 52, 52)
+SOFT_GOLD = (168, 118, 16)
+INK = (16, 22, 36)       # near-black navy, bold via stroke
+INK2 = (48, 60, 80)      # secondary text
+INK3 = (82, 96, 118)     # tertiary text
 
 
 def _default_bg(w: int, h: int) -> Image.Image:
     """Quiet dark gradient with one soft glow. Nothing else."""
-    img = Image.new("RGB", (w, h), (16, 20, 30))
+    img = Image.new("RGB", (w, h), (226, 232, 242))
     d = ImageDraw.Draw(img, "RGBA")
     for yy in range(h):
         t = yy / h
         d.line([(0, yy), (w, yy)],
-               fill=(int(22 - 8 * t), int(28 - 10 * t), int(44 - 18 * t)))
+               fill=(int(238 - 26 * t), int(242 - 24 * t),
+                     int(250 - 18 * t)))
     for r in range(520, 0, -40):
         d.ellipse([w - r, -r // 2, w + r // 2, r],
-                  fill=(120, 160, 255, 4))
+                  fill=(120, 160, 255, 5))
     return img
 
 
@@ -214,30 +225,31 @@ def _background(w: int, h: int, wallpaper_path=None) -> Image.Image:
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
     for yy in range(h):
-        alpha = int(24 + 52 * (yy / h))
+        alpha = int(4 + 18 * (yy / h))
         od.line([(0, yy), (w, yy)], fill=(8, 10, 16, alpha))
     return Image.alpha_composite(img.convert("RGBA"), overlay)
 
 
-def _frosted(img: Image.Image, box, radius: int = 48):
+def _frosted(img: Image.Image, box, radius: int = 48, blur: int = 7,
+             alpha: int = 168, tint_alpha: int = 30):
     """Liquid-glass panel: the wallpaper behind the panel, heavily
     blurred and slightly darkened, with a hairline light border and
     a soft top highlight. Returns a draw handle on ``img``."""
     x0, y0, x1, y1 = [int(v) for v in box]
     region = img.crop((x0, y0, x1, y1)).convert("RGB")
-    region = region.filter(ImageFilter.GaussianBlur(22))
-    region = ImageEnhance.Brightness(region).enhance(0.86)
-    region = ImageEnhance.Color(region).enhance(1.12)
-    tint = Image.new("RGBA", region.size, (255, 255, 255, 14))
+    region = region.filter(ImageFilter.GaussianBlur(blur))
+    region = ImageEnhance.Brightness(region).enhance(1.04)
+    region = ImageEnhance.Color(region).enhance(1.05)
+    tint = Image.new("RGBA", region.size, (255, 255, 255, tint_alpha))
     region = Image.alpha_composite(region.convert("RGBA"), tint)
     mask = Image.new("L", region.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle(
         [0, 0, region.width - 1, region.height - 1],
-        radius=radius, fill=196)  # translucent: wallpaper shows through
+        radius=radius, fill=alpha)  # translucent: wallpaper shows through
     img.paste(region, (x0, y0), mask)
     d = ImageDraw.Draw(img)
     d.rounded_rectangle(box, radius=radius,
-                        outline=(255, 255, 255, 110), width=2)
+                        outline=(255, 255, 255, 170), width=2)
     # soft top sheen inside the panel
     sheen = Image.new("RGBA", img.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(sheen)
@@ -251,7 +263,7 @@ def _frosted(img: Image.Image, box, radius: int = 48):
 
 
 def _hairline(d, x0, x1, y):
-    d.line([(x0, y), (x1, y)], fill=(255, 255, 255, 60), width=1)
+    d.line([(x0, y), (x1, y)], fill=(16, 22, 36, 90), width=2)
 
 
 def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
@@ -268,42 +280,44 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
     kind_label = {"tp": "Kena TP", "sl": "Kena SL", "time": "Time stop",
                   "day": "PnL hari ini"}.get(kind, "Posisi ditutup")
 
-    box = [92, 164, W - 92, H - 164]
-    d = _frosted(img, box, radius=52)
-    left, right = 164, W - 164
+    # Bottom-sheet glass: wallpaper stays clean and visible on top,
+    # all text sits on one calm frosted sheet below.
+    box = [64, 448, W - 64, H - 56]
+    d = _frosted(img, box, radius=56, blur=16, alpha=218, tint_alpha=72)
+    left, right = 140, W - 140
 
     # top row: symbol left, kind pill right (translucent)
     meta = "  ·  ".join(x for x in (
         symbol, (side or "").upper(),
         f"Lot {lot}" if lot else "") if x)
-    d.text((left, 208), meta, font=_font(30), fill=INK2)
+    _bold(d, ((left, 504), meta), font=_font(30), fill=INK2, width=1)
     pill = title or kind_label
     pw = _text_w(d, pill, _font(28)) + 48
     layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
     ImageDraw.Draw(layer).rounded_rectangle(
-        [right - pw, 196, right, 252], radius=28,
-        fill=accent + (52,), outline=accent + (150,), width=1)
+        [right - pw, 492, right, 548], radius=28,
+        fill=accent + (44,), outline=accent + (170,), width=2)
     img.alpha_composite(layer)
     d = ImageDraw.Draw(img)
-    _center(d, right - pw / 2, 208, pill, _font(28), accent)
+    _center(d, right - pw / 2, 504, pill, _font(28), accent)
 
     if subtitle:
-        d.text((left, 272), subtitle, font=_font(27), fill=INK3)
+        _bold(d, ((left, 556), subtitle), font=_font(27), fill=INK3, width=1)
 
     # PnL, calm and large
     big = "-" if pnl_usc is None else f"{pnl_usc:+,.2f}"
-    d.text((left, 356), big, font=_font(118), fill=INK)
-    unit_x = left + _text_w(d, big, _font(118)) + 22
-    d.text((unit_x, 432), "USC", font=_font(40), fill=INK2)
+    _bold(d, ((left, 588), big), font=_font(104), fill=INK, width=2)
+    unit_x = left + _text_w(d, big, _font(104)) + 22
+    _bold(d, ((unit_x, 656), "USC"), font=_font(40), fill=INK2, width=1)
     if pnl_usc is not None:
         small = f"~ ${pnl_usc / 100:+,.2f}"
         if balance_usc:
             before = balance_usc - pnl_usc
             if before > 0:
                 small += f"   ·   {pnl_usc / before * 100:+.1f}% dari modal"
-        d.text((left, 510), small, font=_font(33), fill=accent)
+        _bold(d, ((left, 716), small), font=_font(33), fill=accent, width=1)
 
-    _hairline(d, left, right, 606)
+    _hairline(d, left, right, 764)
 
     # plain stat grid, no boxes
     stats = []
@@ -318,16 +332,15 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
     col_w = (right - left) / 2
     for i, (label, value) in enumerate(stats[:4]):
         x = left + (i % 2) * col_w
-        y = 648 + (i // 2) * 128
-        d.text((x, y), label, font=_font(26), fill=INK3)
-        d.text((x, y + 40), value, font=_font(40), fill=INK)
+        y = 788 + (i // 2) * 100
+        _bold(d, ((x, y), label), font=_font(26), fill=INK3, width=2 if 26 >= 52 else 1)
+        _bold(d, ((x, y + 40), value), font=_font(40), fill=INK, width=2 if 40 >= 52 else 1)
 
-    d.text((left, H - 208),
-           datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB"),
-           font=_font(26), fill=INK3)
+    _bold(d, ((left, H - 98),
+           datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB")), font=_font(26), fill=INK3, width=2 if 26 >= 52 else 1)
     brand = "XAU Alignment"
-    d.text((right - _text_w(d, brand, _font(26)), H - 208), brand,
-           font=_font(26), fill=INK3)
+    _bold(d, ((right - _text_w(d, brand, _font(25)), H - 98), brand),
+          font=_font(25), fill=INK3, width=1)
     out = io.BytesIO()
     img.convert("RGB").save(out, format="PNG")
     return out.getvalue()
@@ -369,22 +382,22 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
     accent = (SOFT_GREEN if total > 0
               else SOFT_RED if total < 0 else SOFT_GOLD)
 
-    box = [72, 84, W - 72, H - 84]
-    d = _frosted(img, box, radius=52)
+    # Header band glass on top; day tiles are their own glass chips
+    # so the wallpaper shows in the gaps instead of one big panel.
+    d = _frosted(img, [56, 56, W - 56, 512], radius=52,
+                 blur=16, alpha=214, tint_alpha=66)
     left, right = 128, W - 128
 
-    d.text((left, 140), "Profit Calendar", font=_font(52), fill=INK)
-    d.text((left, 212), f"{MONTHS_ID[month]} {year}  ·  {symbol}",
-           font=_font(30), fill=INK2)
+    _bold(d, ((left, 140), "Profit Calendar"), font=_font(52), fill=INK, width=2 if 52 >= 52 else 1)
+    _bold(d, ((left, 212), f"{MONTHS_ID[month]} {year}  ·  {symbol}"), font=_font(30), fill=INK2, width=2 if 30 >= 52 else 1)
 
-    d.text((left, 292), f"{total:+,.2f}", font=_font(88), fill=INK)
+    _bold(d, ((left, 292), f"{total:+,.2f}"), font=_font(88), fill=INK, width=2 if 88 >= 52 else 1)
     unit_x = left + _text_w(d, f"{total:+,.2f}", _font(88)) + 18
-    d.text((unit_x, 348), "USC", font=_font(34), fill=INK2)
-    d.text((left, 404),
+    _bold(d, ((unit_x, 348), "USC"), font=_font(34), fill=INK2, width=2 if 34 >= 52 else 1)
+    _bold(d, ((left, 404),
            f"~ ${total / 100:+,.2f} bulan ini   ·   "
            f"{win_days} hari plus · {loss_days} hari minus · "
-           f"{trades} trade",
-           font=_font(29), fill=accent)
+           f"{trades} trade"), font=_font(29), fill=accent, width=2 if 29 >= 52 else 1)
     _hairline(d, left, right, 478)
 
     grid_x = left
@@ -408,16 +421,16 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
         if day < start_day:
             pnl = None
             ld.rounded_rectangle([x, y, x + cell_w, y + cell_h],
-                                 radius=24, fill=(255, 255, 255, 4),
-                                 outline=(255, 255, 255, 16), width=1)
+                                 radius=24, fill=(255, 255, 255, 70),
+                                 outline=(255, 255, 255, 150), width=1)
         elif pnl is None:
             ld.rounded_rectangle([x, y, x + cell_w, y + cell_h],
-                                 radius=24, fill=(255, 255, 255, 10),
-                                 outline=(255, 255, 255, 34), width=1)
+                                 radius=24, fill=(255, 255, 255, 118),
+                                 outline=(255, 255, 255, 185), width=1)
         else:
             base = SOFT_GREEN if pnl > 0 else SOFT_RED if pnl < 0 \
                 else SOFT_GOLD
-            alpha = int(58 + 104 * min(abs(pnl) / max_abs, 1.0))
+            alpha = int(150 + 78 * min(abs(pnl) / max_abs, 1.0))
             ld.rounded_rectangle([x, y, x + cell_w, y + cell_h],
                                  radius=24, fill=base + (alpha,),
                                  outline=base + (140,), width=1)
@@ -432,10 +445,10 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
                     and today.month == month and today.day == day)
         if is_today:
             d.rounded_rectangle([x, y, x + cell_w, y + cell_h],
-                                radius=24, outline=(255, 255, 255, 220),
-                                width=2)
-        d.text((x + 16, y + 12), str(day), font=_font(25),
-               fill=INK if pnl is not None else INK3)
+                                radius=24, outline=INK + (255,),
+                                width=3)
+        _bold(d, (x + 16, y + 12), text=str(day), font=_font(25),
+              fill=INK if pnl is not None else INK3, width=1)
         if pnl is not None:
             _center(d, x + cell_w / 2, y + 46, f"{pnl:+,.0f}",
                     _font(33), INK)
@@ -447,8 +460,7 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
     foot = (f"Dari {start_day} {MONTHS_ID[month][:3]} {year} · "
             "per hari dalam USC · WIB") if start_day > 1 else \
         "Per hari dalam USC · WIB"
-    d.text((left, foot_y), foot,
-           font=_font(25), fill=INK3)
+    _bold(d, ((left, foot_y), foot), font=_font(25), fill=INK3, width=2 if 25 >= 52 else 1)
     stamp = datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB")
     d.text((right - _text_w(d, stamp, _font(25)), foot_y), stamp,
            font=_font(25), fill=INK3)
