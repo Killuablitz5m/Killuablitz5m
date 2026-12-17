@@ -33,8 +33,9 @@ COMMANDS = [
     ("posisi", "Posisi terbuka + floating PnL"),
     ("saldo", "Saldo / equity / free margin"),
     ("pnl", "PnL hari ini + card"),
+    ("kalender", "Profit calendar bulan ini"),
     ("chart", "Gambar chart XAUUSD M5 sekarang"),
-    ("wallpaper", "Ganti wallpaper card PnL (kirim foto)"),
+    ("wallpaper", "Ganti wallpaper card + kalender (kirim foto)"),
     ("help", "Daftar command"),
 ]
 
@@ -71,7 +72,7 @@ def format_start(symbol, interval, lot, dry_run, account_id,
         f"⏳ Time stop: 8 bar  |  "
         f"{'Tanpa batas trade/hari' if not max_trades else f'Max {max_trades} trade/hari'}\n\n"
         "👀 Menunggu setup alignment…\n"
-        "⌨️ Command: /status /posisi /saldo /pnl /chart /wallpaper\n"
+        "⌨️ Command: /status /posisi /saldo /pnl /kalender /chart /wallpaper\n"
         f"🕐 {_now_wib()}"
     )
 
@@ -152,7 +153,7 @@ def format_help() -> str:
     return ("🥇 *XAU ALIGNMENT — COMMAND* 🥇\n"
             "━━━━━━━━━━━━━━━\n"
             f"{rows}\n\n"
-            "🖼️ Ganti wallpaper card PnL: kirim foto ke bot ini "
+            "🖼️ Ganti wallpaper card PnL + profit calendar: kirim foto "
             "(caption /wallpaper), atau /wallpaper reset buat balik "
             "ke bawaan.\n"
             f"🕐 {_now_wib()}")
@@ -224,6 +225,25 @@ def format_pnl_day(*, total_usc, wins, losses, balance_usc=None) -> str:
     if balance_usc is not None:
         lines.append(f"💵 Modal: {balance_usc:,.2f} USC "
                      f"(≈ ${balance_usc / 100:,.2f})")
+    lines.append(f"🕐 {_now_wib()}")
+    return "\n".join(lines)
+
+
+def format_calendar(*, year, month, total_usc, win_days, loss_days,
+                    trades, unassigned=0) -> str:
+    months = ["", "Januari", "Februari", "Maret", "April", "Mei",
+              "Juni", "Juli", "Agustus", "September", "Oktober",
+              "November", "Desember"]
+    lines = [f"🗓️ *PROFIT CALENDAR — {months[month]} {year}* 🗓️",
+             "━━━━━━━━━━━━━━━",
+             f"• Total bulan ini: {total_usc:+,.2f} USC "
+             f"(≈ ${total_usc / 100:+,.2f})",
+             f"• Hari plus {win_days} / hari minus {loss_days}  |  "
+             f"{trades} trade close"]
+    if unassigned:
+        lines.append(f"• {unassigned} deal tanpa tanggal dari API, "
+                     "nggak masuk kalender")
+    lines.append("Bulan lalu: /kalender lalu")
     lines.append(f"🕐 {_now_wib()}")
     return "\n".join(lines)
 

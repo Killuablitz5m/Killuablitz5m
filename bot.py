@@ -114,6 +114,8 @@ def _parse_ts(value) -> datetime | None:
     if not value:
         return None
     if isinstance(value, (int, float)):
+        if value > 1e12:  # epoch milliseconds
+            value = value / 1000
         return datetime.fromtimestamp(value, tz=timezone.utc)
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -782,6 +784,62 @@ class Bot:
                 return str(val)
         return None
 
+    @staticmethod
+    def _deal_time(deal) -> datetime | None:
+        """Close time of a deal, whatever the API calls the field."""
+        if not isinstance(deal, dict):
+            return None
+        for key in ("close_time", "closed_at", "close_at", "deal_time",
+                    "time", "timestamp", "created_at", "create_time",
+                    "date", "open_time"):
+            dt = _parse_ts(deal.get(key))
+            if dt is not None:
+                return dt
+        # fallback: any ISO-looking string value in the payload
+        for val in deal.values():
+            if isinstance(val, str) and "T" in val:
+                dt = _parse_ts(val)
+                if dt is not None:
+                    return dt
+        return None
+
+    def _daily_pnl(self, year: int, month: int):
+        """Group this month's close deals by WIB calendar day.
+        Returns ({day: {pnl, trades}}, unassigned_count)."""
+        wib = ZoneInfo("Asia/Jakarta")
+        start = datetime(year, month, 1, tzinfo=wib)
+        end = (datetime(year + 1, 1, 1, tzinfo=wib) if month == 12
+               else datetime(year, month + 1, 1, tzinfo=wib))
+        now = datetime.now(wib)
+        if end > now:
+            end = now
+        deals = []
+        for limit in (1000, 200):
+            try:
+                deals = self.client.get_deals_history(
+                    start, end, deal_type="close",
+                    instrument=self.cfg.symbol, limit=limit)
+                break
+            except Exception as e:
+                log.warning("Calendar deals fetch (limit=%s) failed: %s",
+                            limit, e)
+        daily, unassigned = {}, 0
+        for deal in deals or []:
+            profit = self._deal_profit(deal)
+            if profit is None:
+                continue
+            dt = self._deal_time(deal)
+            if dt is None:
+                unassigned += 1
+                continue
+            day = dt.astimezone(wib)
+            if day.year != year or day.month != month:
+                continue
+            slot = daily.setdefault(day.day, {"pnl": 0.0, "trades": 0})
+            slot["pnl"] += profit
+            slot["trades"] += 1
+        return daily, unassigned
+
     def _fetch_close_info(self, pos_id, attempts: int = 5) -> dict:
         """PnL + exit price for a just-closed position.
 
@@ -1032,6 +1090,9 @@ class Bot:
             "/posisi": self._cmd_posisi,
             "/saldo": self._cmd_saldo,
             "/pnl": self._cmd_pnl,
+            "/kalender": lambda: self._cmd_kalender(arg),
+            "/calendar": lambda: self._cmd_kalender(arg),
+            "/profit": lambda: self._cmd_kalender(arg),
             "/chart": self._cmd_chart,
             "/wallpaper": lambda: self._cmd_wallpaper(arg),
             "/help": lambda: telegram_notify.notify(
@@ -1128,6 +1189,46 @@ class Bot:
         except Exception as e:
             log.warning("PnL day card failed: %s", e)
 
+    def _cmd_kalender(self, arg: str = "") -> None:
+        wib = ZoneInfo("Asia/Jakarta")
+        now = datetime.now(wib)
+        year, month = now.year, now.month
+        if arg in ("lalu", "kemarin", "prev", "last"):
+            month -= 1
+            if month == 0:
+                year, month = year - 1, 12
+        elif arg:
+            try:
+                y, m = arg.split("-")
+                year, month = int(y), int(m)
+                assert 1 <= month <= 12
+            except Exception:
+                telegram_notify.notify(
+                    "Formatnya /kalender, /kalender lalu, atau "
+                    "/kalender 2026-11 ya bro.")
+                return
+        daily, unassigned = self._daily_pnl(year, month)
+        total = sum(v["pnl"] for v in daily.values())
+        win_days = sum(1 for v in daily.values() if v["pnl"] > 0)
+        loss_days = sum(1 for v in daily.values() if v["pnl"] < 0)
+        trades = sum(v["trades"] for v in daily.values())
+        telegram_notify.notify(telegram_notify.format_calendar(
+            year=year, month=month, total_usc=total,
+            win_days=win_days, loss_days=loss_days, trades=trades,
+            unassigned=unassigned))
+        try:
+            png = chart_card.render_profit_calendar_png(
+                year, month, daily, symbol=self.cfg.symbol,
+                wallpaper_path=WALLPAPER_PATH, today=now.date())
+            telegram_notify.send_photo(
+                png, caption="🗓️ Profit calendar "
+                             f"{chart_card.MONTHS_ID[month]} {year}",
+                filename="profit-calendar.png")
+        except Exception as e:
+            log.warning("Profit calendar failed: %s", e)
+            telegram_notify.notify(
+                "Gambar kalender gagal dibuat barusan, coba lagi.")
+
     def _cmd_chart(self) -> None:
         with self._lock:
             pos = dict(self.position) if self.position else None
@@ -1159,12 +1260,12 @@ class Bot:
             except FileNotFoundError:
                 pass
             telegram_notify.notify(
-                "🖼️ Wallpaper card PnL dibalikin ke bawaan.")
+                "🖼️ Wallpaper card + kalender dibalikin ke bawaan.")
             return
         current = ("pakai foto kiriman lo" if os.path.exists(WALLPAPER_PATH)
                    else "masih bawaan")
         telegram_notify.notify(
-            "🖼️ *WALLPAPER CARD PNL*\n━━━━━━━━━━━━━━━\n"
+            "🖼️ *WALLPAPER CARD + KALENDER*\n━━━━━━━━━━━━━━━\n"
             f"Sekarang: {current}.\n\n"
             "Ganti: kirim foto ke bot ini (boleh caption /wallpaper), "
             "langsung kepasang + gue kirim contoh card-nya.\n"
@@ -1188,7 +1289,8 @@ class Bot:
             return
         log.info("PnL wallpaper updated (%dx%d)", w, h)
         telegram_notify.notify(
-            "🖼️ Wallpaper card PnL kepasang. Ini contoh card-nya:")
+            "🖼️ Wallpaper kepasang buat card PnL + profit calendar. "
+            "Ini contoh dua-duanya:")
         try:
             card = chart_card.render_pnl_card_png(
                 50.0, kind="tp", symbol=self.cfg.symbol, side="sell",
@@ -1197,6 +1299,17 @@ class Bot:
                 wallpaper_path=WALLPAPER_PATH)
             telegram_notify.send_photo(card, caption="🧾 Contoh card PnL",
                                        filename="pnl-card-preview.png")
+            now = datetime.now(ZoneInfo("Asia/Jakarta"))
+            sample = {max(now.day - 2, 1): {"pnl": 50.0, "trades": 1},
+                      max(now.day - 1, 1): {"pnl": -55.0, "trades": 1},
+                      now.day: {"pnl": 100.0, "trades": 2}}
+            cal = chart_card.render_profit_calendar_png(
+                now.year, now.month, sample, symbol=self.cfg.symbol,
+                wallpaper_path=WALLPAPER_PATH, today=now.date())
+            telegram_notify.send_photo(
+                cal, caption="🗓️ Contoh profit calendar "
+                             "(data asli: /kalender)",
+                filename="profit-calendar-preview.png")
         except Exception as e:
             log.warning("Wallpaper preview failed: %s", e)
 

@@ -4,8 +4,11 @@ Two images:
   * render_chart_png(...)   -- MT5-style dark candlestick chart with
     entry / TP / SL lines, sent on entry and on close.
   * render_pnl_card_png(...) -- square share-style PnL card sent on
-    close. The background ("wallpaper") can be replaced from Telegram
-    by sending a photo to the bot; see bot.py (_handle_telegram_photo).
+    close.
+  * render_profit_calendar_png(...) -- monthly profit calendar
+    (daily PnL heatmap), sent by /kalender.
+  Both share the same background ("wallpaper"), replaceable from
+  Telegram by sending a photo to the bot; see bot.py.
 
 Everything here is pure rendering: bytes in, PNG bytes out, so it is
 unit-testable offline. Failures raise; callers catch and fall back to
@@ -13,6 +16,7 @@ text-only notifications so trading never depends on an image.
 """
 from __future__ import annotations
 
+import calendar as _calendar
 import io
 import os
 from datetime import datetime
@@ -179,12 +183,73 @@ def _default_bg(w: int, h: int) -> Image.Image:
     for yy in range(h):
         t = yy / h
         d.line([(0, yy), (w, yy)],
-               fill=(int(16 + 10 * t), int(20 + 8 * t), int(38 - 14 * t)))
-    # soft gold glow, top-right
-    for r in range(420, 0, -30):
+               fill=(int(14 + 8 * t), int(18 + 10 * t), int(40 - 16 * t)))
+    # soft gold + teal glows
+    for r in range(460, 0, -30):
         d.ellipse([w - r, -r // 2, w + r // 2, r],
                   fill=(240, 185, 11, 5))
+        d.ellipse([-r // 2, h - r, r, h + r // 2],
+                  fill=(38, 166, 154, 4))
+    # faint diagonal speed lines
+    for i in range(-4, 14):
+        x = i * 140
+        d.line([(x, h), (x + 420, 0)], fill=(255, 255, 255, 7), width=2)
     return img
+
+
+def _background(w: int, h: int, wallpaper_path=None,
+                top_alpha: int = 70, bottom_alpha: int = 185) -> Image.Image:
+    """Wallpaper (or default art) darkened with a vertical gradient so
+    the photo stays visible at the top and text stays readable."""
+    if wallpaper_path and os.path.exists(wallpaper_path):
+        try:
+            img = _cover(Image.open(wallpaper_path).convert("RGB"), w, h)
+        except Exception:
+            img = _default_bg(w, h)
+    else:
+        img = _default_bg(w, h)
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    for yy in range(h):
+        alpha = int(top_alpha + (bottom_alpha - top_alpha) * (yy / h))
+        od.line([(0, yy), (w, yy)], fill=(5, 6, 12, alpha))
+    return Image.alpha_composite(img.convert("RGBA"), overlay)
+
+
+def _glass(img: Image.Image, box, radius: int = 36,
+           fill=(10, 13, 24, 168), outline=(255, 255, 255, 46),
+           width: int = 2) -> ImageDraw.ImageDraw:
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ld = ImageDraw.Draw(layer)
+    ld.rounded_rectangle(box, radius=radius, fill=fill,
+                         outline=outline, width=width)
+    img.alpha_composite(layer)
+    return ImageDraw.Draw(img)
+
+
+def _bolt(d, cx, cy, size, fill=GOLD):
+    """Little lightning bolt (Killua energy) centred at cx, cy."""
+    s = size
+    pts = [(cx + 0.18 * s, cy - 0.55 * s), (cx - 0.32 * s, cy + 0.08 * s),
+           (cx - 0.02 * s, cy + 0.08 * s), (cx - 0.18 * s, cy + 0.55 * s),
+           (cx + 0.32 * s, cy - 0.08 * s), (cx + 0.02 * s, cy - 0.08 * s)]
+    d.polygon(pts, fill=fill)
+
+
+def _brand(d, cx, y, size=38):
+    label = "XAU ALIGNMENT"
+    w = _text_w(d, label, _font(size))
+    _bolt(d, cx - w / 2 - 34, y + size * 0.55, size * 1.15)
+    d.text((cx - w / 2, y), label, font=_font(size), fill=GOLD)
+    _bolt(d, cx + w / 2 + 34, y + size * 0.55, size * 1.15)
+
+
+def _accent_bar(d, x0, x1, y, accent, height=8):
+    for x in range(int(x0), int(x1)):
+        t = (x - x0) / max(x1 - x0, 1)
+        glow = 1 - abs(t - 0.5) * 2
+        col = tuple(int(c * (0.35 + 0.65 * glow)) for c in accent)
+        d.line([(x, y), (x, y + height)], fill=col + (255,))
 
 
 def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
@@ -192,81 +257,192 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
                         balance_usc=None, duration_min=None,
                         title=None, subtitle=None,
                         wallpaper_path=None) -> bytes:
-    """Square PnL share card. kind: 'tp' | 'sl' | 'time' | 'day' | None."""
+    """Square PnL share card, glass-panel design over the wallpaper.
+    kind: 'tp' | 'sl' | 'time' | 'day' | None."""
     W = H = 1080
-    if wallpaper_path and os.path.exists(wallpaper_path):
-        try:
-            img = _cover(Image.open(wallpaper_path).convert("RGB"), W, H)
-        except Exception:
-            img = _default_bg(W, H)
-    else:
-        img = _default_bg(W, H)
-    # darken for readability, stronger at the bottom
-    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
-    for yy in range(H):
-        alpha = int(90 + 130 * (yy / H))
-        od.line([(0, yy), (W, yy)], fill=(5, 6, 12, alpha))
-    img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-    d = ImageDraw.Draw(img)
-
+    img = _background(W, H, wallpaper_path)
     win = pnl_usc is not None and pnl_usc > 0
     accent = GREEN if win else RED if (pnl_usc or 0) < 0 else GOLD
     kind_label = {"tp": "KENA TP", "sl": "KENA SL", "time": "TIME STOP",
                   "day": "PNL HARI INI"}.get(kind, "POSISI DITUTUP")
 
-    _center(d, W // 2, 84, "XAU ALIGNMENT", _font(40), GOLD)
+    # glass panel
+    box = [64, 150, W - 64, H - 110]
+    d = _glass(img, box, radius=44,
+               outline=accent + (120,), width=3)
+    _brand(d, W // 2, 196, 40)
+
     # kind pill
     pill = title or kind_label
-    pw = _text_w(d, pill, _font(34)) + 64
-    d.rounded_rectangle([(W - pw) / 2, 150, (W + pw) / 2, 214],
-                        radius=32, fill=accent)
-    _center(d, W // 2, 164, pill, _font(34),
+    pw = _text_w(d, pill, _font(36)) + 76
+    d.rounded_rectangle([(W - pw) / 2, 268, (W + pw) / 2, 340],
+                        radius=36, fill=accent + (255,))
+    _center(d, W // 2, 284, pill, _font(36),
             (8, 10, 16) if accent != RED else WHITE)
 
-    side_txt = (side or "").upper()
-    meta = "  ".join(x for x in (
-        symbol, side_txt, f"Lot {lot}" if lot else "") if x)
-    _center(d, W // 2, 258, meta, _font(38), TEXT)
+    meta = "   ".join(x for x in (
+        symbol, (side or "").upper(),
+        f"LOT {lot}" if lot else "") if x)
+    _center(d, W // 2, 374, meta, _font(36), TEXT)
     if subtitle:
-        _center(d, W // 2, 308, subtitle, _font(28), MUTED)
+        _center(d, W // 2, 424, subtitle, _font(29), MUTED)
 
-    # big PnL
-    if pnl_usc is None:
-        big, small = "-", ""
-    else:
-        big = f"{pnl_usc:+,.2f} USC"
+    # big PnL with soft shadow
+    big = "-" if pnl_usc is None else f"{pnl_usc:+,.2f} USC"
+    font_big = _font(104 if len(big) <= 13 else 88)
+    bw = _text_w(d, big, font_big)
+    d.text(((W - bw) / 2 + 4, 484), big, font=font_big,
+           fill=(0, 0, 0, 160))
+    d.text(((W - bw) / 2, 480), big, font=font_big, fill=accent + (255,))
+    if pnl_usc is not None:
         small = f"~ ${pnl_usc / 100:+,.2f}"
         if balance_usc:
             before = balance_usc - pnl_usc
             if before > 0:
-                small += f"   ({pnl_usc / before * 100:+.1f}% modal)"
-    _center(d, W // 2, 400, big, _font(96), accent)
-    if small:
-        _center(d, W // 2, 522, small, _font(40), TEXT)
+                small += f"    {pnl_usc / before * 100:+.1f}% dari modal"
+        _center(d, W // 2, 612, small, _font(38), WHITE)
 
-    # detail rows
-    rows = []
+    _accent_bar(d, 150, W - 150, 688, accent)
+
+    # stat boxes: Entry | Exit / Durasi | Modal tersisa
+    stats = []
     if entry:
-        rows.append(("Entry", f"${float(entry):,.2f}"))
+        stats.append(("ENTRY", f"${float(entry):,.2f}"))
     if exit_price:
-        rows.append(("Exit", f"${float(exit_price):,.2f}"))
+        stats.append(("EXIT", f"${float(exit_price):,.2f}"))
     if duration_min is not None:
-        rows.append(("Durasi", f"{duration_min:.0f} menit"))
+        stats.append(("DURASI", f"{duration_min:.0f} menit"))
     if balance_usc is not None:
-        rows.append(("Modal tersisa",
-                     f"{balance_usc:,.2f} USC (~ ${balance_usc/100:,.2f})"))
-    y = 640
-    for label, value in rows:
-        d.text((150, y), label, font=_font(32), fill=MUTED)
-        d.text((W - 150 - _text_w(d, value, _font(32)), y), value,
-               font=_font(32), fill=WHITE)
-        y += 58
-        d.line([(150, y - 12), (W - 150, y - 12)], fill=GRID, width=1)
+        stats.append(("MODAL TERSISA",
+                      f"{balance_usc:,.0f} USC"))
+    if stats:
+        cols = 2 if len(stats) > 1 else 1
+        bw2 = (W - 128 - 72 - (cols - 1) * 24) / cols
+        for i, (label, value) in enumerate(stats[:4]):
+            x = 100 + (i % cols) * (bw2 + 24)
+            y = 728 + (i // cols) * 118
+            d.rounded_rectangle([x, y, x + bw2, y + 100], radius=22,
+                                fill=(23, 28, 43, 255),
+                                outline=(120, 130, 155, 255), width=1)
+            _center(d, x + bw2 / 2, y + 14, label, _font(24), MUTED)
+            _center(d, x + bw2 / 2, y + 48, value, _font(36), WHITE)
 
-    _center(d, W // 2, H - 92,
+    _center(d, W // 2, H - 72,
             datetime.now(WIB).strftime("%d %b %Y, %H:%M WIB"),
-            _font(28), MUTED)
+            _font(27), MUTED)
     out = io.BytesIO()
-    img.save(out, format="PNG")
+    img.convert("RGB").save(out, format="PNG")
+    return out.getvalue()
+
+
+MONTHS_ID = ["", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+             "Juli", "Agustus", "September", "Oktober", "November",
+             "Desember"]
+DAYS_ID = ["SEN", "SEL", "RAB", "KAM", "JUM", "SAB", "MIN"]
+
+
+def _blend(base, color, t):
+    return tuple(int(b + (c - b) * t) for b, c in zip(base, color))
+
+
+def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
+                               wallpaper_path=None, today=None) -> bytes:
+    """Monthly profit calendar heatmap.
+
+    ``daily``: {day_of_month: pnl_usc} or
+    {day: {"pnl": float, "trades": int}}. Days without trades stay
+    glassy-dark; green/red intensity scales with the month's biggest
+    day. ``today`` (a date) gets a gold ring."""
+    first_weekday, days_in_month = _calendar.monthrange(year, month)
+    rows = (first_weekday + days_in_month + 6) // 7
+    W = 1200
+    H = 660 + rows * 118 + 170
+    img = _background(W, H, wallpaper_path,
+                      top_alpha=80, bottom_alpha=200)
+    norm = {}
+    for day, val in (daily or {}).items():
+        if isinstance(val, dict):
+            norm[int(day)] = (float(val.get("pnl", 0) or 0),
+                              int(val.get("trades", 0) or 0))
+        else:
+            norm[int(day)] = (float(val or 0), 0)
+    total = sum(v[0] for v in norm.values())
+    trades = sum(v[1] for v in norm.values())
+    win_days = sum(1 for v in norm.values() if v[0] > 0)
+    loss_days = sum(1 for v in norm.values() if v[0] < 0)
+    best = max(norm.values(), key=lambda v: v[0], default=(0, 0))[0]
+    accent = GREEN if total > 0 else RED if total < 0 else GOLD
+
+    box = [48, 56, W - 48, H - 56]
+    d = _glass(img, box, radius=44, outline=accent + (110,), width=3)
+    _brand(d, W // 2, 104, 38)
+    _center(d, W // 2, 162, "PROFIT CALENDAR", _font(58), WHITE)
+    _center(d, W // 2, 238, f"{MONTHS_ID[month]} {year}  -  {symbol}",
+            _font(34), MUTED)
+
+    # month total
+    total_txt = f"{total:+,.2f} USC"
+    _center(d, W // 2, 300, total_txt, _font(84), accent + (255,))
+    _center(d, W // 2, 404, f"~ ${total / 100:+,.2f}  bulan ini",
+            _font(32), TEXT)
+    _accent_bar(d, 170, W - 170, 468, accent)
+
+    # stat chips
+    chips = [(f"{win_days}", "HARI PLUS"), (f"{loss_days}", "HARI MINUS"),
+             (f"{trades}", "TRADE"), (f"{best:+,.0f}", "TERBAIK (USC)")]
+    chip_w = (W - 96 - 80 - 3 * 18) / 4
+    for i, (value, label) in enumerate(chips):
+        x = 88 + i * (chip_w + 18)
+        d.rounded_rectangle([x, 500, x + chip_w, 596], radius=22,
+                            fill=(23, 28, 43, 255),
+                            outline=(120, 130, 155, 255), width=1)
+        _center(d, x + chip_w / 2, 514, value, _font(40), WHITE)
+        _center(d, x + chip_w / 2, 562, label, _font(21), MUTED)
+
+    # calendar grid (Monday first)
+    grid_x, grid_y = 88, 660
+    cell_w = (W - 176 - 6 * 14) / 7
+    cell_h = 104
+    for i, name in enumerate(DAYS_ID):
+        cx = grid_x + i * (cell_w + 14) + cell_w / 2
+        _center(d, cx, grid_y - 38, name, _font(25),
+                GOLD if i >= 5 else MUTED)
+    max_abs = max((abs(v[0]) for v in norm.values()), default=0) or 1
+    for day in range(1, days_in_month + 1):
+        idx = first_weekday + day - 1
+        col, row = idx % 7, idx // 7
+        x = grid_x + col * (cell_w + 14)
+        y = grid_y + row * (cell_h + 14)
+        pnl, n = norm.get(day, (None, 0))
+        if pnl is None:
+            fill = (24, 29, 44, 255)
+            outline = (90, 100, 125, 255)
+        else:
+            base = GREEN if pnl > 0 else RED if pnl < 0 else GOLD
+            t = 0.30 + 0.62 * min(abs(pnl) / max_abs, 1.0)
+            fill = _blend((16, 20, 32), base, t) + (235,)
+            outline = base + (200,)
+        is_today = (today is not None and today.year == year
+                    and today.month == month and today.day == day)
+        d.rounded_rectangle([x, y, x + cell_w, y + cell_h], radius=20,
+                            fill=fill,
+                            outline=(GOLD + (255,)) if is_today else outline,
+                            width=4 if is_today else 1)
+        d.text((x + 14, y + 10), str(day), font=_font(26),
+               fill=WHITE if pnl is not None else MUTED)
+        if pnl is not None:
+            txt = f"{pnl:+,.0f}"
+            _center(d, x + cell_w / 2, y + 42, txt, _font(34), WHITE)
+            if n:
+                _center(d, x + cell_w / 2, y + 80, f"{n}x trade",
+                        _font(20), (255, 255, 255, 210))
+
+    _center(d, W // 2, H - 128,
+            "Angka per hari dalam USC  -  zona waktu WIB",
+            _font(25), MUTED)
+    _center(d, W // 2, H - 90,
+            datetime.now(WIB).strftime("Dibuat %d %b %Y, %H:%M WIB"),
+            _font(24), MUTED)
+    out = io.BytesIO()
+    img.convert("RGB").save(out, format="PNG")
     return out.getvalue()

@@ -220,6 +220,49 @@ def test_photo_sets_wallpaper():
     print("PASS photo -> wallpaper + preview, /wallpaper reset")
 
 
+
+def test_profit_calendar_render_and_grouping():
+    daily = {1: {"pnl": 100.0, "trades": 2}, 2: {"pnl": -55.0, "trades": 1},
+             17: {"pnl": 50.0, "trades": 1}}
+    png = chart_card.render_profit_calendar_png(2026, 12, daily)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 8000
+
+    class Client:
+        def get_deals_history(self, *a, **k):
+            return [
+                # 2026-12-17 20:45 WIB = 13:45 UTC, string profit
+                {"profit": "50.00", "close_time": "2026-12-17T13:45:00Z"},
+                {"profit": -55.0, "close_time": "2026-12-17T15:00:00Z"},
+                # 2026-12-18 01:00 WIB = 2026-12-17 18:00 UTC -> day 18 WIB
+                {"profit": "100.00", "timestamp": 1797526800},
+                {"profit": "10.00"},  # no date -> unassigned
+            ]
+
+    b = make_bot(Client())
+    daily2, unassigned = b._daily_pnl(2026, 12)
+    assert daily2[17] == {"pnl": -5.0, "trades": 2}, daily2
+    assert daily2[18] == {"pnl": 100.0, "trades": 1}, daily2
+    assert unassigned == 1
+    print("PASS profit calendar render + WIB day grouping")
+
+
+def test_kalender_command():
+    class Client:
+        def get_deals_history(self, *a, **k):
+            return [{"profit": "50.00",
+                     "close_time": "2026-12-17T13:45:00Z"}]
+
+    b = make_bot(Client())
+    b._handle_telegram_update({"message": {
+        "chat": {"id": 999}, "text": "/kalender 2026-12"}})
+    assert SENT and "PROFIT CALENDAR" in SENT[-1], SENT
+    assert "+50.00 USC" in SENT[-1], SENT
+    assert PHOTOS, "calendar photo expected"
+    b._handle_telegram_update({"message": {
+        "chat": {"id": 999}, "text": "/kalender ngawur"}})
+    assert "Formatnya" in SENT[-1], SENT
+    print("PASS /kalender command + bad-arg message")
+
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and callable(v)]
 
@@ -227,3 +270,4 @@ if __name__ == "__main__":
     for t in TESTS:
         t()
     print(f"\nAll {len(TESTS)} telegram tests passed.")
+

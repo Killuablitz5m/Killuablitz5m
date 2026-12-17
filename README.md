@@ -166,13 +166,16 @@ With `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` set, the bot sends entry
 and close alerts with a chart image, and a PnL card on close (title is
 always KENA TP / KENA SL / TIME STOP, with PnL + remaining balance).
 Owner-only commands in the same chat: `/status`, `/posisi`, `/saldo`,
-`/pnl` (today WIB + card), `/chart`, `/help`. Commands are read-only;
-they cannot open or close trades.
+`/pnl` (today WIB + card), `/kalender` (monthly profit calendar;
+`/kalender lalu` for last month, `/kalender 2026-11` for a specific
+month), `/chart`, `/help`. Commands are read-only; they cannot open or
+close trades.
 
-PnL-card wallpaper: send any photo to the bot and it becomes the card
-background (preview card is sent back); `/wallpaper reset` restores the
-default. The photo is stored in the Railway container filesystem, so a
-redeploy resets it — just send the photo again.
+Wallpaper: send any photo to the bot and it becomes the background of
+both the PnL card and the profit calendar (previews are sent back);
+`/wallpaper reset` restores the default. The photo is stored in the
+Railway container filesystem, so a redeploy resets it — just send the
+photo again.
 
 ## Tests
 
