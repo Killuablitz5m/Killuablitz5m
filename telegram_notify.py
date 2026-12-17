@@ -69,7 +69,7 @@ def format_start(symbol, interval, lot, dry_run, account_id,
         f"🏦 Akun: {account_id} (Exness platform)\n"
         f"{balance_line}"
         f"🎯 TP: flat ${tp_flat}  |  🛑 SL: flat ${sl_flat}\n"
-        f"⏳ Time stop: 8 bar  |  "
+        f"⏳ Tanpa time stop  |  "
         f"{'Tanpa batas trade/hari' if not max_trades else f'Max {max_trades} trade/hari'}\n\n"
         "👀 Menunggu setup alignment…\n"
         "⌨️ Command: /status /posisi /saldo /pnl /kalender /chart /wallpaper\n"
@@ -193,8 +193,9 @@ def format_position(*, symbol, side, entry, lot, tp, sl, price_now,
         + float_line
         + (f"🎯 TP: ${float(tp):,.2f}\n" if tp else "")
         + (f"🛑 SL: ${float(sl):,.2f}\n" if sl else "")
-        + f"⏳ Bar {bars_open}/{time_stop_bars} (time stop)\n"
-        f"🕐 {_now_wib()}"
+        + (f"⏳ Bar ke-{bars_open} (time stop {time_stop_bars} bar)\n"
+           if time_stop_bars else f"⏳ Bar ke-{bars_open}\n")
+        + f"🕐 {_now_wib()}"
     )
 
 

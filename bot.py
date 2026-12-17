@@ -104,7 +104,7 @@ class BotConfig:
         require_vwap_side=_env_bool("REQUIRE_VWAP_SIDE", False),
         require_sweep=_env_bool("REQUIRE_SWEEP", False),
         use_atr_filter=_env_bool("USE_ATR_FILTER", False),
-        time_stop_bars=_env_int("TIME_STOP_BARS", 8),
+        time_stop_bars=_env_int("TIME_STOP_BARS", 0),
         start_hour=_env_int("START_HOUR", 0),
         end_hour=_env_int("END_HOUR", 24),
         fixed_lot=_env_float("FIXED_LOT", 0.1),
@@ -555,7 +555,7 @@ class Bot:
                 "TP / SL kena (posisi tutup oleh server)",
                 closed_id, position=closed_pos)
 
-    # -- bar close: time stop first, then signal ------------------------------
+    # -- bar close: optional time stop (off by default), then signal ------------------------------
     def _on_bar_close(self, closed: Candle) -> None:
         self.last_bar_time = closed.time
         self.bars.append(closed)
@@ -565,14 +565,16 @@ class Bot:
         if self.position is not None:
             elapsed = bars_since_open(self.position["open_bar_start"],
                                       new_bar_start, self.cfg.interval)
-            if elapsed >= self.cfg.strategy.time_stop_bars:
+            limit = self.cfg.strategy.time_stop_bars
+            if limit and elapsed >= limit:
                 log.info("Time stop: position open %d bars, closing",
                          elapsed)
-                self._close_position("Time stop (8 bar, harga tidak jalan)")
+                self._close_position(
+                    f"Time stop ({limit} bar, harga tidak jalan)")
             else:
-                log.info("Scan %s C=%.2f - posisi terbuka (bar %d/%d)",
+                log.info("Scan %s C=%.2f - posisi terbuka (bar ke-%d)",
                          closed.time.strftime("%H:%M"), closed.close,
-                         elapsed, self.cfg.strategy.time_stop_bars)
+                         elapsed)
             return
         if self.last_bid is None or self.last_ask is None:
             log.info("Scan %s C=%.2f - nunggu tick harga",

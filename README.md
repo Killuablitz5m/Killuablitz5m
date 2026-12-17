@@ -98,7 +98,7 @@ parameters, same filters, same exits.
 | `ATR_PERIOD` / `ATR_MIN` / `ATR_MAX` | `14` / `0.80` / `4.00` | ATR filter |
 | `MIN_RR` | `1.2` | Min TP distance as multiple of risk |
 | `SL_BUFFER` | `0.20` | SL beyond the sweep extreme |
-| `TIME_STOP_BARS` | `8` | Forced close after N bars |
+| `TIME_STOP_BARS` | `0` | Forced close after N bars (0 = off, removed 2026-12-18) |
 | `START_HOUR` / `END_HOUR` | `9` / `20` | Trading window |
 | `MAX_SPREAD_PTS` | `60` | Spread filter (points) |
 | `MAX_TRADES_DAY` | `4` | Max trades per day |

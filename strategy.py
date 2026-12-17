@@ -62,7 +62,7 @@ class StrategyConfig:
     require_vwap_side: bool = True  # BUY only below VWAP / SELL only above
     require_sweep: bool = True  # False: plain hammer / shooting-star entry
     use_atr_filter: bool = True  # False: ignore ATR range gate
-    time_stop_bars: int = 8
+    time_stop_bars: int = 0  # 0 = no time stop (removed 2026-12-18)
     start_hour: int = 9
     end_hour: int = 20
     fixed_lot: float = 0.5
