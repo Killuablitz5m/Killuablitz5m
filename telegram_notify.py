@@ -230,7 +230,7 @@ def format_pnl_day(*, total_usc, wins, losses, balance_usc=None) -> str:
 
 
 def format_calendar(*, year, month, total_usc, win_days, loss_days,
-                    trades, unassigned=0) -> str:
+                    trades, unassigned=0, from_label=None) -> str:
     months = ["", "Januari", "Februari", "Maret", "April", "Mei",
               "Juni", "Juli", "Agustus", "September", "Oktober",
               "November", "Desember"]
@@ -240,6 +240,8 @@ def format_calendar(*, year, month, total_usc, win_days, loss_days,
              f"(≈ ${total_usc / 100:+,.2f})",
              f"• Hari plus {win_days} / hari minus {loss_days}  |  "
              f"{trades} trade close"]
+    if from_label:
+        lines.append(f"• Dihitung dari {from_label}")
     if unassigned:
         lines.append(f"• {unassigned} deal tanpa tanggal dari API, "
                      "nggak masuk kalender")

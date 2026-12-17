@@ -228,7 +228,13 @@ def test_profit_calendar_render_and_grouping():
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 8000
 
     class Client:
+        def __init__(self):
+            self.calls = 0
+
         def get_deals_history(self, *a, **k):
+            self.calls += 1
+            if self.calls > 1:  # weekly chunks after the first: empty
+                return []
             return [
                 # 2026-12-17 20:45 WIB = 13:45 UTC, string profit
                 {"profit": "50.00", "close_time": "2026-12-17T13:45:00Z"},
@@ -262,6 +268,46 @@ def test_kalender_command():
         "chat": {"id": 999}, "text": "/kalender ngawur"}})
     assert "Formatnya" in SENT[-1], SENT
     print("PASS /kalender command + bad-arg message")
+
+
+def test_calendar_fetch_chunks_long_range():
+    # Regression 2026-12-18: live /kalender was empty for a 17-day
+    # range with limit=1000. The fetch must chunk weekly, limit=200.
+    calls = []
+
+    class Client:
+        def get_deals_history(self, frm, to, deal_type="open",
+                              instrument=None, limit=200):
+            calls.append((frm, to, limit))
+            if (to - frm).days > 7 or limit != 200:
+                return []
+            if frm.day <= 17 <= to.day or (frm.month == 12 and to.day >= 17
+                                           and frm.day <= 17):
+                return [{"id": "d1", "profit": "50.00",
+                         "close_time": "2026-12-17T13:45:00Z"}]
+            return []
+
+    b = make_bot(Client())
+    daily, unassigned = b._daily_pnl(2026, 12)
+    # history floor: first fetch starts 15 Dec 2026 (user request)
+    assert calls[0][0].day == 15 and calls[0][0].month == 12, calls
+    assert all((to - frm).days <= 7 and lim == 200
+               for frm, to, lim in calls), calls
+    assert daily == {17: {"pnl": 50.0, "trades": 1}}, daily
+    assert unassigned == 0
+    # with an earlier floor the month stitches weekly chunks
+    from zoneinfo import ZoneInfo
+    old = bot_mod.HISTORY_START
+    bot_mod.HISTORY_START = datetime(2026, 12, 1,
+                                     tzinfo=ZoneInfo("Asia/Jakarta"))
+    try:
+        calls.clear()
+        daily, _ = b._daily_pnl(2026, 12)
+        assert len(calls) >= 3, calls
+        assert daily == {17: {"pnl": 50.0, "trades": 1}}, daily
+    finally:
+        bot_mod.HISTORY_START = old
+    print("PASS calendar fetch chunks weekly + dedupes + 15 Dec floor")
 
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and callable(v)]

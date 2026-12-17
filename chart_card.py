@@ -340,7 +340,8 @@ DAYS_ID = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
 
 
 def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
-                               wallpaper_path=None, today=None) -> bytes:
+                               wallpaper_path=None, today=None,
+                               start_day: int = 1) -> bytes:
     """Monthly profit calendar, simple liquid-glass design.
 
     ``daily``: {day_of_month: pnl_usc} or
@@ -404,7 +405,12 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
         y = grid_y + row * (cell_h + 12)
         cells[day] = (x, y)
         pnl, _n = norm.get(day, (None, 0))
-        if pnl is None:
+        if day < start_day:
+            pnl = None
+            ld.rounded_rectangle([x, y, x + cell_w, y + cell_h],
+                                 radius=24, fill=(255, 255, 255, 4),
+                                 outline=(255, 255, 255, 16), width=1)
+        elif pnl is None:
             ld.rounded_rectangle([x, y, x + cell_w, y + cell_h],
                                  radius=24, fill=(255, 255, 255, 10),
                                  outline=(255, 255, 255, 34), width=1)
@@ -420,6 +426,8 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
 
     for day, (x, y) in cells.items():
         pnl, n = norm.get(day, (None, 0))
+        if day < start_day:
+            pnl, n = None, 0
         is_today = (today is not None and today.year == year
                     and today.month == month and today.day == day)
         if is_today:
@@ -436,7 +444,10 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
                         _font(21), INK2)
 
     foot_y = grid_y + rows * (cell_h + 12) + 36
-    d.text((left, foot_y), "Per hari dalam USC · WIB",
+    foot = (f"Dari {start_day} {MONTHS_ID[month][:3]} {year} · "
+            "per hari dalam USC · WIB") if start_day > 1 else \
+        "Per hari dalam USC · WIB"
+    d.text((left, foot_y), foot,
            font=_font(25), fill=INK3)
     stamp = datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB")
     d.text((right - _text_w(d, stamp, _font(25)), foot_y), stamp,

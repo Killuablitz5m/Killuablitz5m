@@ -50,6 +50,9 @@ BOT_COMMENT = "xau-sweep-v1"
 # container filesystem: survives restarts of the process, but a
 # Railway redeploy resets it to the default card background.
 WALLPAPER_PATH = os.getenv("PNL_WALLPAPER_PATH", "pnl_wallpaper.jpg")
+# Profit calendar counts trading history from this date only
+# (user request 2026-12-18: "dari 15 Desember aja").
+HISTORY_START = datetime(2026, 12, 15, tzinfo=ZoneInfo("Asia/Jakarta"))
 
 
 def _env_float(name: str, default: float) -> float:
@@ -807,24 +810,54 @@ class Bot:
         """Group this month's close deals by WIB calendar day.
         Returns ({day: {pnl, trades}}, unassigned_count)."""
         wib = ZoneInfo("Asia/Jakarta")
-        start = datetime(year, month, 1, tzinfo=wib)
+        start = max(datetime(year, month, 1, tzinfo=wib), HISTORY_START)
         end = (datetime(year + 1, 1, 1, tzinfo=wib) if month == 12
                else datetime(year, month + 1, 1, tzinfo=wib))
         now = datetime.now(wib)
         if end > now:
             end = now
-        deals = []
-        for limit in (1000, 200):
+        # Fetch in weekly chunks with the default page size. The first
+        # live /kalender (2026-12-18) came back empty for a 17-day
+        # range with limit=1000, while the bot's short-range deal
+        # queries (today / last 6h, limit=200) work -- so stay inside
+        # that proven envelope and stitch the month together.
+        deals, seen = [], set()
+        chunk_start = start
+        while chunk_start < end:
+            chunk_end = min(chunk_start + timedelta(days=7), end)
             try:
-                deals = self.client.get_deals_history(
-                    start, end, deal_type="close",
-                    instrument=self.cfg.symbol, limit=limit)
-                break
+                items = self.client.get_deals_history(
+                    chunk_start, chunk_end, deal_type="close",
+                    instrument=self.cfg.symbol, limit=200)
             except Exception as e:
-                log.warning("Calendar deals fetch (limit=%s) failed: %s",
-                            limit, e)
+                log.warning("Calendar deals fetch %s..%s failed: %s",
+                            chunk_start.date(), chunk_end.date(), e)
+                items = []
+            log.info("Calendar deals %s..%s: %d",
+                     chunk_start.date(), chunk_end.date(), len(items or []))
+            for deal in items or []:
+                key = None
+                if isinstance(deal, dict):
+                    key = (deal.get("id") or deal.get("deal_id")
+                           or deal.get("dealId"))
+                    if key is None:
+                        stamp = self._deal_time(deal)
+                        if stamp is not None:
+                            key = (self._deal_position_id(deal),
+                                   stamp.isoformat(),
+                                   self._deal_profit(deal))
+                if key is not None:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                deals.append(deal)
+            chunk_start = chunk_end
+        if deals and all(self._deal_profit(d) is None for d in deals):
+            sample = deals[0] if isinstance(deals[0], dict) else {}
+            log.warning("Calendar deals have no readable profit; "
+                        "keys=%s", sorted(sample.keys()))
         daily, unassigned = {}, 0
-        for deal in deals or []:
+        for deal in deals:
             profit = self._deal_profit(deal)
             if profit is None:
                 continue
@@ -1215,11 +1248,14 @@ class Bot:
         telegram_notify.notify(telegram_notify.format_calendar(
             year=year, month=month, total_usc=total,
             win_days=win_days, loss_days=loss_days, trades=trades,
-            unassigned=unassigned))
+            unassigned=unassigned,
+            from_label="15 Desember 2026"
+            if (year, month) == (2026, 12) else None))
         try:
             png = chart_card.render_profit_calendar_png(
                 year, month, daily, symbol=self.cfg.symbol,
-                wallpaper_path=WALLPAPER_PATH, today=now.date())
+                wallpaper_path=WALLPAPER_PATH, today=now.date(),
+                start_day=15 if (year, month) == (2026, 12) else 1)
             telegram_notify.send_photo(
                 png, caption="🗓️ Profit calendar "
                              f"{chart_card.MONTHS_ID[month]} {year}",
