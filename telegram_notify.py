@@ -1,19 +1,25 @@
-"""Telegram notifications for the Exness XAU Hammer bot.
+"""Telegram notifications + commands for the Exness XAU Alignment bot.
 
-Same pattern as Killua Blitz: the user's own Telegram bot (created via
-@BotFather), Bot API, stdlib only.
+The user's own Telegram bot (created via @BotFather), Bot API, stdlib
+only. Two directions:
+
+  * notify() / send_photo(): entry, close, chart and PnL-card alerts.
+  * get_updates() long-polling (driven by bot.py): /status, /posisi,
+    /saldo, /pnl, /chart, /wallpaper. bot.py only answers the owner's
+    TELEGRAM_CHAT_ID; everyone else is ignored.
 
 Setup (Railway Variables, never in chat / git):
   TELEGRAM_BOT_TOKEN = token from @BotFather
   TELEGRAM_CHAT_ID   = your chat id
 
-If either variable is empty, notify() silently does nothing, so the
-trading bot still runs without Telegram.
+If either variable is empty, everything here silently does nothing, so
+the trading bot still runs without Telegram.
 """
 import json
 import logging
 import os
 import urllib.request
+import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -22,10 +28,26 @@ log = logging.getLogger("xau-sweep.telegram")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
+COMMANDS = [
+    ("status", "Status bot + harga terakhir"),
+    ("posisi", "Posisi terbuka + floating PnL"),
+    ("saldo", "Saldo / equity / free margin"),
+    ("pnl", "PnL hari ini + card"),
+    ("chart", "Gambar chart XAUUSD M5 sekarang"),
+    ("wallpaper", "Ganti wallpaper card PnL (kirim foto)"),
+    ("help", "Daftar command"),
+]
+
+
+def configured() -> bool:
+    return bool(TOKEN and CHAT_ID)
+
 
 def _now_wib() -> str:
     return datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%d %b %Y, %H:%M:%S WIB")
 
+
+# -- message formats ----------------------------------------------------------
 
 def format_start(symbol, interval, lot, dry_run, account_id,
                  tp_flat, sl_flat, max_trades, balance_usc=None) -> str:
@@ -49,6 +71,7 @@ def format_start(symbol, interval, lot, dry_run, account_id,
         f"⏳ Time stop: 8 bar  |  "
         f"{'Tanpa batas trade/hari' if not max_trades else f'Max {max_trades} trade/hari'}\n\n"
         "👀 Menunggu setup alignment…\n"
+        "⌨️ Command: /status /posisi /saldo /pnl /chart /wallpaper\n"
         f"🕐 {_now_wib()}"
     )
 
@@ -81,12 +104,13 @@ def format_entry(sig, lot, symbol, interval) -> str:
         f"• Estimasi loss: ~${risk_usd:,.2f}\n\n"
         "📦 *POSISI*\n"
         f"• Lot: {lot}  |  Risk : Reward = 1 : {rr:.2f}\n\n"
-        "⚠️ Akun cent $18 — awasi trade ini, jangan ditinggal."
+        "⚠️ Awasi trade ini, jangan ditinggal."
     )
 
 
 def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
-                 kind=None) -> str:
+                 kind=None, side=None, entry=None, exit_price=None,
+                 lot=None, estimated=False) -> str:
     """kind: 'tp' | 'sl' | 'time' | None (generic close)."""
     titles = {
         "tp": "🎯 *KENA TP* 🎯",
@@ -94,23 +118,23 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
         "time": "⏳ *TIME STOP* ⏳",
     }
     title = titles.get(kind, "🥇 *XAU ALIGNMENT — POSISI DITUTUP* 🥇")
-    pnl_line = ""
+    lines = [title, "━━━━━━━━━━━━━━━",
+             f"📊 {symbol}" + (f" {(side or '').upper()}" if side else "")
+             + (f"  |  Lot {lot}" if lot else ""),
+             f"📌 Alasan: {reason}"]
+    if entry:
+        lines.append(f"• Entry: ${float(entry):,.2f}"
+                     + (f"  →  Exit: ${float(exit_price):,.2f}"
+                        if exit_price else ""))
     if pnl_usc is not None:
-        pnl_line = (f"• PnL: {pnl_usc:+,.2f} USC "
-                    f"(≈ ${pnl_usc / 100:+,.2f})\n")
-    balance_line = ""
+        est = " (estimasi)" if estimated else ""
+        lines.append(f"• PnL: {pnl_usc:+,.2f} USC "
+                     f"(≈ ${pnl_usc / 100:+,.2f}){est}")
     if balance_usc is not None:
-        balance_line = (f"💵 *Modal tersisa: {balance_usc:,.2f} USC "
-                        f"(≈ ${balance_usc / 100:,.2f})*\n")
-    return (
-        f"{title}\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"📊 {symbol}\n"
-        f"📌 Alasan: {reason}\n"
-        f"{pnl_line}"
-        f"{balance_line}"
-        f"🕐 {_now_wib()}"
-    )
+        lines.append(f"💵 *Modal tersisa: {balance_usc:,.2f} USC "
+                     f"(≈ ${balance_usc / 100:,.2f})*")
+    lines.append(f"🕐 {_now_wib()}")
+    return "\n".join(lines)
 
 
 def format_reject(reason, symbol) -> str:
@@ -123,19 +147,188 @@ def format_reject(reason, symbol) -> str:
     )
 
 
-def notify(text: str) -> bool:
-    if not TOKEN or not CHAT_ID:
-        return False
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    payload = json.dumps(
-        {"chat_id": CHAT_ID, "text": text, "parse_mode": "Markdown"}
-    ).encode()
+def format_help() -> str:
+    rows = "\n".join(f"/{name} — {desc}" for name, desc in COMMANDS)
+    return ("🥇 *XAU ALIGNMENT — COMMAND* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            f"{rows}\n\n"
+            "🖼️ Ganti wallpaper card PnL: kirim foto ke bot ini "
+            "(caption /wallpaper), atau /wallpaper reset buat balik "
+            "ke bawaan.\n"
+            f"🕐 {_now_wib()}")
+
+
+def format_status(*, symbol, interval, lot, dry_run, bid, ask,
+                  has_position, trades_today, uptime_min,
+                  last_bar_wib=None) -> str:
+    mode = "🟡 DRY RUN" if dry_run else "🔴 LIVE"
+    price = (f"Bid ${bid:,.2f}  |  Ask ${ask:,.2f}  |  "
+             f"Spread ${ask - bid:.2f}") if bid and ask else "belum ada tick"
+    return (
+        "🥇 *STATUS BOT* 🥇\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"🤖 Online ({mode})  |  Uptime {uptime_min:.0f} menit\n"
+        f"📊 {symbol} M{interval}  |  Lot {lot}\n"
+        f"💹 {price}\n"
+        f"📦 Posisi: {'TERBUKA — cek /posisi' if has_position else 'tidak ada, menunggu setup'}\n"
+        f"🔢 Trade hari ini: {trades_today}\n"
+        + (f"🕯️ Bar terakhir: {last_bar_wib}\n" if last_bar_wib else "")
+        + f"🕐 {_now_wib()}"
+    )
+
+
+def format_position(*, symbol, side, entry, lot, tp, sl, price_now,
+                    floating_usc, bars_open, time_stop_bars) -> str:
+    emoji = "🟢" if side == "buy" else "🔴"
+    float_line = (f"• Floating PnL: {floating_usc:+,.2f} USC "
+                  f"(≈ ${floating_usc / 100:+,.2f})\n"
+                  if floating_usc is not None else "")
+    return (
+        "📦 *POSISI TERBUKA* 📦\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"{emoji} *{(side or '').upper()} {symbol}*  |  Lot {lot}\n"
+        f"• Entry: ${float(entry):,.2f}\n"
+        + (f"• Harga sekarang: ${price_now:,.2f}\n" if price_now else "")
+        + float_line
+        + (f"🎯 TP: ${float(tp):,.2f}\n" if tp else "")
+        + (f"🛑 SL: ${float(sl):,.2f}\n" if sl else "")
+        + f"⏳ Bar {bars_open}/{time_stop_bars} (time stop)\n"
+        f"🕐 {_now_wib()}"
+    )
+
+
+def format_balance(*, balance_usc, equity_usc=None, free_margin_usc=None) -> str:
+    if balance_usc is None:
+        return ("💵 *SALDO*\n━━━━━━━━━━━━━━━\n"
+                "Saldo nggak kebaca dari API Exness barusan, coba lagi "
+                "sebentar.\n" f"🕐 {_now_wib()}")
+    lines = ["💵 *SALDO* 💵", "━━━━━━━━━━━━━━━",
+             f"• Balance: {balance_usc:,.2f} USC "
+             f"(≈ ${balance_usc / 100:,.2f})"]
+    if equity_usc is not None:
+        lines.append(f"• Equity: {equity_usc:,.2f} USC "
+                     f"(≈ ${equity_usc / 100:,.2f})")
+    if free_margin_usc is not None:
+        lines.append(f"• Free margin: {free_margin_usc:,.2f} USC "
+                     f"(≈ ${free_margin_usc / 100:,.2f})")
+    lines.append(f"🕐 {_now_wib()}")
+    return "\n".join(lines)
+
+
+def format_pnl_day(*, total_usc, wins, losses, balance_usc=None) -> str:
+    lines = ["🧾 *PNL HARI INI (WIB)* 🧾", "━━━━━━━━━━━━━━━",
+             f"• Total: {total_usc:+,.2f} USC "
+             f"(≈ ${total_usc / 100:+,.2f})",
+             f"• Trade close: {wins + losses}  "
+             f"(menang {wins} / kalah {losses})"]
+    if balance_usc is not None:
+        lines.append(f"💵 Modal: {balance_usc:,.2f} USC "
+                     f"(≈ ${balance_usc / 100:,.2f})")
+    lines.append(f"🕐 {_now_wib()}")
+    return "\n".join(lines)
+
+
+# -- Bot API transport --------------------------------------------------------
+
+def _api(method: str, payload: dict, timeout: int = 15):
+    url = f"https://api.telegram.org/bot{TOKEN}/{method}"
     req = urllib.request.Request(
-        url, data=payload,
+        url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def notify(text: str) -> bool:
+    if not configured():
+        return False
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status == 200
+        res = _api("sendMessage", {"chat_id": CHAT_ID, "text": text,
+                                   "parse_mode": "Markdown"})
+        return bool(res.get("ok"))
     except Exception as e:  # never crash trading on a failed notif
         log.warning("Telegram notify failed: %s", e)
+        return False
+
+
+def send_photo(png_bytes: bytes, caption: str = "",
+               filename: str = "chart.png") -> bool:
+    if not configured() or not png_bytes:
+        return False
+    boundary = uuid.uuid4().hex
+    parts = []
+
+    def field(name, value):
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; "
+            f'name="{name}"\r\n\r\n{value}\r\n'.encode())
+
+    field("chat_id", CHAT_ID)
+    if caption:
+        field("caption", caption[:1024])
+        field("parse_mode", "Markdown")
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; "
+        f'name="photo"; filename="{filename}"\r\n'
+        "Content-Type: image/png\r\n\r\n".encode())
+    parts.append(png_bytes)
+    parts.append(f"\r\n--{boundary}--\r\n".encode())
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
+        data=b"".join(parts),
+        headers={"Content-Type":
+                 f"multipart/form-data; boundary={boundary}"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status == 200
+    except Exception as e:
+        log.warning("Telegram send_photo failed: %s", e)
+        return False
+
+
+def get_updates(offset=None, timeout: int = 25) -> list:
+    """Long-poll for commands/photos. Returns [] on any failure
+    (including a 409 when a redeploy briefly runs two pollers)."""
+    if not configured():
+        return []
+    payload = {"timeout": timeout,
+               "allowed_updates": ["message"]}
+    if offset is not None:
+        payload["offset"] = offset
+    try:
+        res = _api("getUpdates", payload, timeout=timeout + 10)
+        return res.get("result", []) or []
+    except Exception as e:
+        log.warning("Telegram get_updates failed: %s", e)
+        return []
+
+
+def download_file(file_id: str) -> bytes | None:
+    """Download a photo the owner sent (for the PnL-card wallpaper)."""
+    if not configured():
+        return None
+    try:
+        res = _api("getFile", {"file_id": file_id})
+        path = (res.get("result") or {}).get("file_path")
+        if not path:
+            return None
+        url = f"https://api.telegram.org/file/bot{TOKEN}/{path}"
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            return resp.read()
+    except Exception as e:
+        log.warning("Telegram download_file failed: %s", e)
+        return None
+
+
+def set_commands() -> bool:
+    if not configured():
+        return False
+    try:
+        res = _api("setMyCommands", {"commands": [
+            {"command": name, "description": desc}
+            for name, desc in COMMANDS]})
+        return bool(res.get("ok"))
+    except Exception as e:
+        log.warning("Telegram set_commands failed: %s", e)
         return False

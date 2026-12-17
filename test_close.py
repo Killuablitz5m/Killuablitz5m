@@ -15,8 +15,10 @@ import bot as bot_mod
 from bot import Bot, BotConfig
 from exness_client import ExnessApiError
 
-SENT = []
+SENT, PHOTOS = [], []
 bot_mod.telegram_notify.notify = lambda text: SENT.append(text) or True
+bot_mod.telegram_notify.send_photo = (
+    lambda png, caption="", filename="x.png": PHOTOS.append(png) or True)
 
 
 def make_bot(client):
@@ -26,8 +28,12 @@ def make_bot(client):
     b.client = client
     b.position = {"position_id": "123", "side": "buy",
                   "open_price": 3700.0, "volume": "0.2",
-                  "open_bar_start": datetime(2026, 12, 14, tzinfo=timezone.utc)}
+                  "open_bar_start": datetime(2026, 12, 14, tzinfo=timezone.utc),
+                  "tp": 3705.0, "sl": 3694.5}
+    b.bars = []
+    b.last_bid = b.last_ask = 3698.0
     SENT.clear()
+    PHOTOS.clear()
     return b
 
 
@@ -76,6 +82,11 @@ def test_close_confirmed_clears_position():
     b = make_bot(Confirmed())
     b._close_position("Time stop")
     assert b.position is None
+    import time as _time
+    for _ in range(100):
+        if SENT:
+            break
+        _time.sleep(0.05)
     assert SENT and "TIME STOP" in SENT[-1], SENT
     assert "PnL: -12.00 USC" in SENT[-1], SENT
     assert "Modal tersisa: 485.30 USC" in SENT[-1], SENT

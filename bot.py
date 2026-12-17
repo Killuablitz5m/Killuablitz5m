@@ -40,11 +40,16 @@ from exness_client import ExnessApiError, ExnessClient, ExnessWS
 from strategy import (Candle, Signal, StrategyConfig, atr_wilder,
                       avg_volume, bars_since_open, evaluate_signal,
                       fixed_lot, round_price)
+import chart_card
 import telegram_notify
 
 log = logging.getLogger("xau-sweep.bot")
 
 BOT_COMMENT = "xau-sweep-v1"
+# PnL-card wallpaper sent by the owner via Telegram. Lives in the
+# container filesystem: survives restarts of the process, but a
+# Railway redeploy resets it to the default card background.
+WALLPAPER_PATH = os.getenv("PNL_WALLPAPER_PATH", "pnl_wallpaper.jpg")
 
 
 def _env_float(name: str, default: float) -> float:
@@ -128,9 +133,14 @@ def _find_number(obj, keys) -> float | None:
     wanted = {k.lower() for k in keys}
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if str(k).lower() in wanted and isinstance(v, (int, float)) \
-                    and not isinstance(v, bool):
-                return float(v)
+            if str(k).lower() in wanted and not isinstance(v, bool):
+                if isinstance(v, (int, float)):
+                    return float(v)
+                if isinstance(v, str):
+                    try:
+                        return float(v.replace(",", ""))
+                    except ValueError:
+                        pass
         for v in obj.values():
             found = _find_number(v, keys)
             if found is not None:
@@ -166,6 +176,8 @@ class Bot:
         self._lock = threading.Lock()
         self._last_snapshot_at = 0.0
         self._snapshot_keys_logged = False
+        self.started_at = time.time()
+        self.last_bar_time: datetime | None = None
 
     # -- time helpers ------------------------------------------------------
     def _now_tz(self) -> datetime:
@@ -217,6 +229,7 @@ class Bot:
         self._bootstrap()
         self._count_trades_today()
         self._adopt_snapshot_position()
+        telegram_notify.set_commands()
         telegram_notify.notify(telegram_notify.format_start(
             cfg.symbol, cfg.interval, cfg.strategy.fixed_lot,
             cfg.dry_run, cfg.account_id,
@@ -401,6 +414,20 @@ class Bot:
                 return out
         return []
 
+    def _tracked_position(self, pos: dict, open_bar) -> dict:
+        return {
+            "position_id": str(pos.get("position_id")),
+            "side": str(pos.get("direction", "")).lower(),
+            "open_price": float(pos.get("open_price", 0) or 0),
+            "volume": str(pos.get("volume", "")),
+            "open_bar_start": open_bar,
+            "open_time": _parse_ts(pos.get("create_time")),
+            "tp": _find_number(pos, ("take_profit_price", "take_profit",
+                                     "tp_price", "tp")),
+            "sl": _find_number(pos, ("stop_loss_price", "stop_loss",
+                                     "sl_price", "sl")),
+        }
+
     def _adopt_snapshot_position(self) -> None:
         try:
             snap = self.client.get_snapshot()
@@ -420,13 +447,7 @@ class Bot:
             open_bar = (_floor_bar(created.astimezone(self.tz),
                                    self.cfg.interval) if created else
                         _floor_bar(self._now_tz(), self.cfg.interval))
-            self.position = {
-                "position_id": str(pos.get("position_id")),
-                "side": str(pos.get("direction", "")).lower(),
-                "open_price": float(pos.get("open_price", 0) or 0),
-                "volume": str(pos.get("volume", "")),
-                "open_bar_start": open_bar,
-            }
+            self.position = self._tracked_position(pos, open_bar)
             log.info("Adopted open position %s %s @ %s (bar %s)",
                      self.position["position_id"], self.position["side"],
                      self.position["open_price"], open_bar)
@@ -448,11 +469,13 @@ class Bot:
                 mine = pos
                 break
         closed_id = None
+        closed_pos = None
         with self._lock:
             if self.position and not mine:
                 log.info("Position %s no longer open (SL/TP hit)",
                          self.position["position_id"])
                 closed_id = self.position["position_id"]
+                closed_pos = dict(self.position)
                 self.position = None
             elif mine and not self.position:
                 log.info("Found untracked open position %s; adopting",
@@ -461,16 +484,11 @@ class Bot:
                 open_bar = (_floor_bar(created.astimezone(self.tz),
                                        self.cfg.interval) if created else
                             _floor_bar(self._now_tz(), self.cfg.interval))
-                self.position = {
-                    "position_id": str(mine.get("position_id")),
-                    "side": str(mine.get("direction", "")).lower(),
-                    "open_price": float(mine.get("open_price", 0) or 0),
-                    "volume": str(mine.get("volume", "")),
-                    "open_bar_start": open_bar,
-                }
+                self.position = self._tracked_position(mine, open_bar)
         if closed_id is not None:
-            self._notify_close("TP / SL kena (posisi tutup oleh server)",
-                               closed_id)
+            self._notify_close_async(
+                "TP / SL kena (posisi tutup oleh server)",
+                closed_id, position=closed_pos)
 
     # -- ticks / bars -----------------------------------------------------------
     def on_tick(self, msg: dict) -> None:
@@ -515,6 +533,7 @@ class Bot:
         if not positions:
             return
         closed_id = None
+        closed_pos = None
         with self._lock:
             if not self.position:
                 return
@@ -524,13 +543,16 @@ class Bot:
                     log.info("Transaction event: position %s closed",
                              self.position["position_id"])
                     closed_id = self.position["position_id"]
+                    closed_pos = dict(self.position)
                     self.position = None
         if closed_id is not None:
-            self._notify_close("TP / SL kena (posisi tutup oleh server)",
-                               closed_id)
+            self._notify_close_async(
+                "TP / SL kena (posisi tutup oleh server)",
+                closed_id, position=closed_pos)
 
     # -- bar close: time stop first, then signal ------------------------------
     def _on_bar_close(self, closed: Candle) -> None:
+        self.last_bar_time = closed.time
         self.bars.append(closed)
         self.bars = self.bars[-500:]
         new_bar_start = closed.time + timedelta(minutes=self.cfg.interval)
@@ -642,11 +664,14 @@ class Bot:
                 "open_price": sig.entry_price,
                 "volume": vol_str,
                 "open_bar_start": open_bar_start,
+                "open_time": datetime.now(timezone.utc),
+                "tp": tp, "sl": sl,
             }
             self.trades_today += 1
             telegram_notify.notify(
                 telegram_notify.format_entry(sig, lot, cfg.symbol,
                                             cfg.interval))
+            self._send_entry_chart_async(sig, lot)
             return
         try:
             ack = self.client.open_position(
@@ -685,11 +710,14 @@ class Bot:
             "open_price": sig.entry_price,
             "volume": vol_str,
             "open_bar_start": open_bar_start,
+            "open_time": datetime.now(timezone.utc),
+            "tp": tp, "sl": sl,
         }
         self.trades_today += 1
         log.info("Position opened: %s", self.position["position_id"])
         telegram_notify.notify(
             telegram_notify.format_entry(sig, lot, cfg.symbol, cfg.interval))
+        self._send_entry_chart_async(sig, lot)
 
     def _find_our_position_id(self) -> str | None:
         try:
@@ -702,57 +730,226 @@ class Bot:
                 return str(pos.get("position_id"))
         return None
 
-    # -- close notification (TP/SL + remaining balance) ----------------------
-    def _fetch_balance_usc(self) -> float | None:
+    # -- close notification (TP/SL + PnL + chart + PnL card) ---------------
+    def _fetch_account_numbers(self) -> dict:
+        """Balance/equity/free-margin in USC. Exness may return these
+        as strings and under account_state in the snapshot, so parse
+        defensively and fall back to the snapshot."""
+        out = {"balance": None, "equity": None, "free_margin": None}
         try:
             acct = self.client.get_account()
-        except Exception as e:  # never let a notif break trading
-            log.warning("Balance fetch failed: %s", e)
-            return None
-        return _find_number(acct, ("balance", "equity", "free_margin",
-                                   "margin_free", "available_balance"))
-
-    def _fetch_close_pnl_usc(self, pos_id) -> float | None:
-        try:
-            now = datetime.now(timezone.utc)
-            items = self.client.get_deals_history(
-                now - timedelta(hours=6), now, deal_type="close",
-                instrument=self.cfg.symbol)
+            out["balance"] = _find_number(
+                acct, ("balance", "available_balance"))
+            out["equity"] = _find_number(acct, ("equity",))
+            out["free_margin"] = _find_number(
+                acct, ("free_margin", "margin_free"))
         except Exception as e:
-            log.warning("Close-deal fetch failed: %s", e)
+            log.warning("Account fetch failed: %s", e)
+        if out["balance"] is None:
+            try:
+                snap = self.client.get_snapshot()
+                state = snap.get("account_state") or snap
+                out["balance"] = _find_number(
+                    state, ("balance", "available_balance"))
+                if out["equity"] is None:
+                    out["equity"] = _find_number(state, ("equity",))
+                if out["free_margin"] is None:
+                    out["free_margin"] = _find_number(
+                        state, ("free_margin", "margin_free"))
+            except Exception as e:
+                log.warning("Snapshot balance fetch failed: %s", e)
+        return out
+
+    def _fetch_balance_usc(self) -> float | None:
+        return self._fetch_account_numbers()["balance"]
+
+    @staticmethod
+    def _deal_profit(deal) -> float | None:
+        if not isinstance(deal, dict):
             return None
-        for deal in items:
-            deal_pos = None
-            for key in ("position_id", "positionId", "position"):
-                if isinstance(deal, dict) and deal.get(key) is not None:
-                    deal_pos = str(deal[key])
-                    break
-            if deal_pos is not None and deal_pos == str(pos_id):
-                return _find_number(deal, ("profit", "pnl",
-                                           "realized_pnl", "net_profit"))
+        return _find_number(deal, ("profit", "pnl", "realized_pnl",
+                                   "net_profit", "realized_profit"))
+
+    @staticmethod
+    def _deal_position_id(deal):
+        if not isinstance(deal, dict):
+            return None
+        for key in ("position_id", "positionId", "position"):
+            val = deal.get(key)
+            if isinstance(val, dict):
+                val = val.get("position_id") or val.get("id")
+            if val is not None:
+                return str(val)
         return None
 
-    def _notify_close(self, reason: str, pos_id, kind: str | None = None):
-        pnl = self._fetch_close_pnl_usc(pos_id) if pos_id else None
+    def _fetch_close_info(self, pos_id, attempts: int = 5) -> dict:
+        """PnL + exit price for a just-closed position.
+
+        The close deal can lag the close event by a few seconds, and
+        the tracked id can be an operation id when the snapshot lookup
+        at entry failed, so: retry, match by position id, then fall
+        back to the most recent close deal for this instrument.
+        """
+        info = {"pnl_usc": None, "exit_price": None}
+        for attempt in range(max(attempts, 1)):
+            try:
+                now = datetime.now(timezone.utc)
+                items = self.client.get_deals_history(
+                    now - timedelta(hours=6), now, deal_type="close",
+                    instrument=self.cfg.symbol)
+            except Exception as e:
+                log.warning("Close-deal fetch failed: %s", e)
+                items = []
+            fallback = None
+            for deal in items or []:
+                profit = self._deal_profit(deal)
+                if profit is None:
+                    continue
+                exit_price = _find_number(
+                    deal, ("close_price", "exit_price", "price"))
+                if self._deal_position_id(deal) == str(pos_id):
+                    return {"pnl_usc": profit, "exit_price": exit_price}
+                fallback = {"pnl_usc": profit, "exit_price": exit_price}
+            if fallback is not None and attempt == attempts - 1:
+                log.info("Close deal matched by recency fallback "
+                         "(tracked id %s not in deals)", pos_id)
+                return fallback
+            if attempt < attempts - 1:
+                time.sleep(2)
+        return info
+
+    def _fetch_close_pnl_usc(self, pos_id) -> float | None:
+        return self._fetch_close_info(pos_id, attempts=1)["pnl_usc"]
+
+    @staticmethod
+    def _lot_of(position, default=0.1) -> float:
+        try:
+            return float((position or {}).get("volume") or default)
+        except (TypeError, ValueError):
+            return default
+
+    def _estimate_pnl_usc(self, position, exit_price) -> float | None:
+        """Cent account: $1 move at lot 0.1 = 10 USC, so
+        pnl_usc = price_diff * lot * 100."""
+        if not position or not exit_price or not position.get("open_price"):
+            return None
+        diff = float(exit_price) - float(position["open_price"])
+        if position.get("side") == "sell":
+            diff = -diff
+        return diff * self._lot_of(position) * 100
+
+    def _send_entry_chart_async(self, sig, lot) -> None:
+        bars = list(self.bars)
+
+        def job():
+            try:
+                png = chart_card.render_chart_png(
+                    bars, symbol=self.cfg.symbol,
+                    interval=self.cfg.interval,
+                    title=f"ENTRY {sig.side.upper()}  |  "
+                          f"{datetime.now(ZoneInfo('Asia/Jakarta')):%d %b %Y %H:%M WIB}",
+                    side=sig.side, entry=sig.entry_price,
+                    tp=sig.tp, sl=sig.sl, last_price=self.last_bid)
+                telegram_notify.send_photo(
+                    png, caption=f"📈 Chart entry {sig.side.upper()} "
+                                 f"{self.cfg.symbol} @ {sig.entry_price:,.2f}",
+                    filename="entry-chart.png")
+            except Exception as e:
+                log.warning("Entry chart failed: %s", e)
+
+        threading.Thread(target=job, daemon=True,
+                         name="tg-entry-chart").start()
+
+    def _notify_close_async(self, reason, pos_id, kind=None,
+                            position=None):
+        t = threading.Thread(
+            target=self._notify_close,
+            args=(reason, pos_id),
+            kwargs={"kind": kind, "position": position},
+            daemon=True, name="tg-close-notify")
+        t.start()
+        return t
+
+    def _notify_close(self, reason: str, pos_id, kind: str | None = None,
+                      position: dict | None = None):
+        position = position or {}
+        if self.cfg.dry_run or pos_id == "dry-run":
+            info = {"pnl_usc": None, "exit_price": self.last_bid}
+        else:
+            info = self._fetch_close_info(pos_id) if pos_id else \
+                {"pnl_usc": None, "exit_price": None}
+        pnl, exit_price = info["pnl_usc"], info["exit_price"]
+        estimated = False
+        # Exit price fallback: last tick. Kind fallback: whichever of
+        # TP/SL the exit price is closer to. PnL fallback: estimate
+        # from entry->exit. The title must never be generic again.
+        if exit_price is None:
+            exit_price = self.last_bid
         if kind is None and pnl is not None:
             kind = "tp" if pnl > 0 else "sl" if pnl < 0 else None
+        if kind is None and exit_price and position.get("tp") \
+                and position.get("sl"):
+            kind = ("tp" if abs(exit_price - position["tp"])
+                    <= abs(exit_price - position["sl"]) else "sl")
+        if pnl is None:
+            pnl = self._estimate_pnl_usc(position, exit_price)
+            estimated = pnl is not None
         balance = self._fetch_balance_usc()
-        log.info("Close notify: kind=%s pnl_usc=%s balance_usc=%s",
-                 kind, pnl, balance)
+        log.info("Close notify: kind=%s pnl_usc=%s estimated=%s "
+                 "balance_usc=%s", kind, pnl, estimated, balance)
+        lot = self._lot_of(position, self.cfg.strategy.fixed_lot)
         telegram_notify.notify(telegram_notify.format_close(
-            reason, self.cfg.symbol, pnl_usc=pnl,
-            balance_usc=balance, kind=kind))
+            reason, self.cfg.symbol, pnl_usc=pnl, balance_usc=balance,
+            kind=kind, side=position.get("side"),
+            entry=position.get("open_price"), exit_price=exit_price,
+            lot=lot, estimated=estimated))
+        # Chart + PnL card (best effort; text already sent).
+        try:
+            png = chart_card.render_chart_png(
+                list(self.bars), symbol=self.cfg.symbol,
+                interval=self.cfg.interval,
+                title={"tp": "KENA TP", "sl": "KENA SL",
+                       "time": "TIME STOP"}.get(kind, "POSISI DITUTUP"),
+                side=position.get("side"),
+                entry=position.get("open_price"),
+                tp=position.get("tp"), sl=position.get("sl"),
+                last_price=exit_price)
+            telegram_notify.send_photo(
+                png, caption="📊 Chart saat posisi ditutup",
+                filename="close-chart.png")
+        except Exception as e:
+            log.warning("Close chart failed: %s", e)
+        try:
+            opened = position.get("open_time") or \
+                position.get("open_bar_start")
+            duration = None
+            if opened is not None:
+                if opened.tzinfo is None:
+                    opened = opened.replace(tzinfo=timezone.utc)
+                duration = (datetime.now(timezone.utc)
+                            - opened).total_seconds() / 60
+            card = chart_card.render_pnl_card_png(
+                pnl, kind=kind, symbol=self.cfg.symbol,
+                side=position.get("side"), lot=lot,
+                entry=position.get("open_price"),
+                exit_price=exit_price, balance_usc=balance,
+                duration_min=duration,
+                wallpaper_path=WALLPAPER_PATH)
+            telegram_notify.send_photo(
+                card, caption="🧾 Card PnL", filename="pnl-card.png")
+        except Exception as e:
+            log.warning("PnL card failed: %s", e)
 
     def _close_position(self, reason: str) -> None:
         if self.position is None:
             return
         pos_id = self.position["position_id"]
-        side = self.position["side"]
+        closed_pos = dict(self.position)
         if self.cfg.dry_run or pos_id == "dry-run":
             log.info("[DRY RUN] would close position (%s)", reason)
             self.position = None
-            telegram_notify.notify(
-                telegram_notify.format_close(reason, self.cfg.symbol))
+            self._notify_close_async(reason, pos_id, kind="time",
+                                     position=closed_pos)
             return
         try:
             ack = self.client.close_position(pos_id)
@@ -778,7 +975,230 @@ class Bot:
                 f"dan coba lagi bar berikutnya", self.cfg.symbol))
             return
         self.position = None
-        self._notify_close(reason, pos_id, kind="time")
+        self._notify_close_async(reason, pos_id, kind="time",
+                                 position=closed_pos)
+
+    # -- Telegram commands (owner only) ---------------------------------------
+    def _telegram_loop(self) -> None:
+        """Long-poll getUpdates in its own thread. Only the owner's
+        chat id is answered; read-only commands + wallpaper upload,
+        nothing here can open/close a trade."""
+        if not telegram_notify.configured():
+            log.info("Telegram commands off (token/chat id empty)")
+            return
+        offset = None
+        # Skip backlog so a restart does not replay old commands.
+        try:
+            backlog = telegram_notify.get_updates(timeout=0)
+            if backlog:
+                offset = backlog[-1]["update_id"] + 1
+        except Exception:
+            pass
+        log.info("Telegram command loop started")
+        while not self._stop.is_set():
+            updates = telegram_notify.get_updates(offset=offset, timeout=25)
+            if not updates:
+                self._stop.wait(timeout=2)
+                continue
+            for upd in updates:
+                offset = upd.get("update_id", offset or 0) + 1
+                try:
+                    self._handle_telegram_update(upd)
+                except Exception as e:
+                    log.warning("Telegram command failed: %s", e)
+
+    def _handle_telegram_update(self, upd: dict) -> None:
+        msg = upd.get("message") or {}
+        chat_id = str((msg.get("chat") or {}).get("id", ""))
+        if chat_id != str(telegram_notify.CHAT_ID):
+            log.info("Ignoring Telegram message from non-owner chat")
+            return
+        # Photo (or image document) = new PnL-card wallpaper.
+        photo = msg.get("photo") or []
+        doc = msg.get("document") or {}
+        if photo or str(doc.get("mime_type", "")).startswith("image/"):
+            file_id = (photo[-1].get("file_id") if photo
+                       else doc.get("file_id"))
+            self._set_wallpaper(file_id)
+            return
+        text = str(msg.get("text") or "").strip()
+        if not text.startswith("/"):
+            return
+        parts = text.split()
+        cmd = parts[0].lower().split("@")[0]
+        arg = parts[1].lower() if len(parts) > 1 else ""
+        handler = {
+            "/status": self._cmd_status,
+            "/posisi": self._cmd_posisi,
+            "/saldo": self._cmd_saldo,
+            "/pnl": self._cmd_pnl,
+            "/chart": self._cmd_chart,
+            "/wallpaper": lambda: self._cmd_wallpaper(arg),
+            "/help": lambda: telegram_notify.notify(
+                telegram_notify.format_help()),
+            "/start": lambda: telegram_notify.notify(
+                telegram_notify.format_help()),
+        }.get(cmd)
+        if handler:
+            handler()
+        else:
+            telegram_notify.notify(
+                "Command nggak dikenal bro.\n\n"
+                + telegram_notify.format_help())
+
+    def _cmd_status(self) -> None:
+        with self._lock:
+            has_pos = self.position is not None
+            bid, ask = self.last_bid, self.last_ask
+            last_bar = self.last_bar_time
+        telegram_notify.notify(telegram_notify.format_status(
+            symbol=self.cfg.symbol, interval=self.cfg.interval,
+            lot=self.cfg.strategy.fixed_lot, dry_run=self.cfg.dry_run,
+            bid=bid, ask=ask, has_position=has_pos,
+            trades_today=self.trades_today,
+            uptime_min=(time.time() - self.started_at) / 60,
+            last_bar_wib=(last_bar.astimezone(
+                ZoneInfo("Asia/Jakarta")).strftime("%H:%M WIB")
+                if last_bar else None)))
+
+    def _cmd_posisi(self) -> None:
+        with self._lock:
+            pos = dict(self.position) if self.position else None
+            bid, ask = self.last_bid, self.last_ask
+        if not pos:
+            telegram_notify.notify(
+                "📦 *POSISI*\n━━━━━━━━━━━━━━━\n"
+                "Tidak ada posisi terbuka, bot lagi menunggu setup "
+                "alignment.\n" f"🕐 {telegram_notify._now_wib()}")
+            return
+        price_now = bid if pos.get("side") == "buy" else ask
+        floating = self._estimate_pnl_usc(pos, price_now)
+        elapsed = 0
+        if pos.get("open_bar_start") is not None:
+            now_bar = _floor_bar(self._now_tz(), self.cfg.interval)
+            elapsed = bars_since_open(pos["open_bar_start"], now_bar,
+                                      self.cfg.interval)
+        telegram_notify.notify(telegram_notify.format_position(
+            symbol=self.cfg.symbol, side=pos.get("side"),
+            entry=pos.get("open_price"),
+            lot=self._lot_of(pos, self.cfg.strategy.fixed_lot),
+            tp=pos.get("tp"), sl=pos.get("sl"), price_now=price_now,
+            floating_usc=floating, bars_open=elapsed,
+            time_stop_bars=self.cfg.strategy.time_stop_bars))
+
+    def _cmd_saldo(self) -> None:
+        nums = self._fetch_account_numbers()
+        telegram_notify.notify(telegram_notify.format_balance(
+            balance_usc=nums["balance"], equity_usc=nums["equity"],
+            free_margin_usc=nums["free_margin"]))
+
+    def _cmd_pnl(self) -> None:
+        wib = ZoneInfo("Asia/Jakarta")
+        now_wib = datetime.now(wib)
+        day_start = now_wib.replace(hour=0, minute=0, second=0,
+                                    microsecond=0)
+        total, wins, losses = 0.0, 0, 0
+        try:
+            deals = self.client.get_deals_history(
+                day_start, now_wib, deal_type="close",
+                instrument=self.cfg.symbol)
+        except Exception as e:
+            log.warning("PnL-today fetch failed: %s", e)
+            deals = []
+        for deal in deals or []:
+            profit = self._deal_profit(deal)
+            if profit is None:
+                continue
+            total += profit
+            if profit > 0:
+                wins += 1
+            elif profit < 0:
+                losses += 1
+        balance = self._fetch_balance_usc()
+        telegram_notify.notify(telegram_notify.format_pnl_day(
+            total_usc=total, wins=wins, losses=losses,
+            balance_usc=balance))
+        try:
+            card = chart_card.render_pnl_card_png(
+                total, kind="day", symbol=self.cfg.symbol,
+                subtitle=f"Menang {wins} / Kalah {losses}",
+                balance_usc=balance, wallpaper_path=WALLPAPER_PATH)
+            telegram_notify.send_photo(card, caption="🧾 Card PnL hari ini",
+                                       filename="pnl-day.png")
+        except Exception as e:
+            log.warning("PnL day card failed: %s", e)
+
+    def _cmd_chart(self) -> None:
+        with self._lock:
+            pos = dict(self.position) if self.position else None
+            bars = list(self.bars)
+            bid = self.last_bid
+        if not bars:
+            telegram_notify.notify("Chart belum siap, candle masih kosong.")
+            return
+        try:
+            png = chart_card.render_chart_png(
+                bars, symbol=self.cfg.symbol, interval=self.cfg.interval,
+                title=datetime.now(ZoneInfo("Asia/Jakarta")).strftime(
+                    "%d %b %Y %H:%M WIB"),
+                side=(pos or {}).get("side"),
+                entry=(pos or {}).get("open_price"),
+                tp=(pos or {}).get("tp"), sl=(pos or {}).get("sl"),
+                last_price=bid)
+            telegram_notify.send_photo(
+                png, caption=f"📊 {self.cfg.symbol} M{self.cfg.interval}",
+                filename="chart.png")
+        except Exception as e:
+            log.warning("Chart command failed: %s", e)
+            telegram_notify.notify("Chart gagal dibuat barusan, coba lagi.")
+
+    def _cmd_wallpaper(self, arg: str) -> None:
+        if arg in ("reset", "hapus", "default", "off"):
+            try:
+                os.remove(WALLPAPER_PATH)
+            except FileNotFoundError:
+                pass
+            telegram_notify.notify(
+                "🖼️ Wallpaper card PnL dibalikin ke bawaan.")
+            return
+        current = ("pakai foto kiriman lo" if os.path.exists(WALLPAPER_PATH)
+                   else "masih bawaan")
+        telegram_notify.notify(
+            "🖼️ *WALLPAPER CARD PNL*\n━━━━━━━━━━━━━━━\n"
+            f"Sekarang: {current}.\n\n"
+            "Ganti: kirim foto ke bot ini (boleh caption /wallpaper), "
+            "langsung kepasang + gue kirim contoh card-nya.\n"
+            "Balik bawaan: /wallpaper reset\n\n"
+            "Catatan: foto kesimpan di container Railway, jadi kalau "
+            "bot di-redeploy wallpaper balik bawaan dan tinggal kirim "
+            "ulang fotonya.")
+
+    def _set_wallpaper(self, file_id) -> None:
+        data = telegram_notify.download_file(file_id) if file_id else None
+        if not data:
+            telegram_notify.notify(
+                "Foto gagal diunduh dari Telegram, kirim ulang ya bro.")
+            return
+        try:
+            w, h = chart_card.save_wallpaper(data, WALLPAPER_PATH)
+        except Exception as e:
+            log.warning("Wallpaper save failed: %s", e)
+            telegram_notify.notify(
+                "File itu nggak kebaca sebagai gambar, kirim foto lain ya.")
+            return
+        log.info("PnL wallpaper updated (%dx%d)", w, h)
+        telegram_notify.notify(
+            "🖼️ Wallpaper card PnL kepasang. Ini contoh card-nya:")
+        try:
+            card = chart_card.render_pnl_card_png(
+                50.0, kind="tp", symbol=self.cfg.symbol, side="sell",
+                lot=self.cfg.strategy.fixed_lot,
+                subtitle="Contoh card PnL",
+                wallpaper_path=WALLPAPER_PATH)
+            telegram_notify.send_photo(card, caption="🧾 Contoh card PnL",
+                                       filename="pnl-card-preview.png")
+        except Exception as e:
+            log.warning("Wallpaper preview failed: %s", e)
 
     # -- main loop ---------------------------------------------------------------
     def run(self) -> None:
@@ -795,6 +1215,8 @@ class Bot:
             self.on_event, name="events")
         ticks_ws.start()
         events_ws.start()
+        threading.Thread(target=self._telegram_loop, daemon=True,
+                         name="telegram-commands").start()
         log.info("WebSocket threads started; entering main loop")
         try:
             while not self._stop.is_set():
