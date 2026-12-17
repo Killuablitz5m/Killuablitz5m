@@ -769,16 +769,33 @@ class Bot:
         return self._fetch_account_numbers()["balance"]
 
     @staticmethod
-    def _deal_profit(deal) -> float | None:
-        if not isinstance(deal, dict):
-            return None
+    def _unwrap_deal(item) -> dict:
+        """History items are {event_time, deal: {...}} per the Exness
+        API schema (DealHistoryItem); older defensive code assumed a
+        flat deal, which is why close PnL never parsed live."""
+        if not isinstance(item, dict):
+            return {}
+        inner = item.get("deal")
+        return inner if isinstance(inner, dict) else item
+
+    @classmethod
+    def _deal_profit(cls, item) -> float | None:
+        # Schema: deal.profit is a ProfitAmount {amount, currency},
+        # amount a decimal string in account currency (USC here).
+        deal = cls._unwrap_deal(item)
+        profit = deal.get("profit")
+        if isinstance(profit, dict):
+            amount = profit.get("amount")
+            try:
+                return float(str(amount).replace(",", ""))
+            except (TypeError, ValueError):
+                return None
         return _find_number(deal, ("profit", "pnl", "realized_pnl",
                                    "net_profit", "realized_profit"))
 
-    @staticmethod
-    def _deal_position_id(deal):
-        if not isinstance(deal, dict):
-            return None
+    @classmethod
+    def _deal_position_id(cls, item):
+        deal = cls._unwrap_deal(item)
         for key in ("position_id", "positionId", "position"):
             val = deal.get(key)
             if isinstance(val, dict):
@@ -787,23 +804,25 @@ class Bot:
                 return str(val)
         return None
 
-    @staticmethod
-    def _deal_time(deal) -> datetime | None:
-        """Close time of a deal, whatever the API calls the field."""
-        if not isinstance(deal, dict):
+    @classmethod
+    def _deal_time(cls, item) -> datetime | None:
+        """Close time: item.event_time, else deal.create_time."""
+        if not isinstance(item, dict):
             return None
-        for key in ("close_time", "closed_at", "close_at", "deal_time",
-                    "time", "timestamp", "created_at", "create_time",
-                    "date", "open_time"):
-            dt = _parse_ts(deal.get(key))
-            if dt is not None:
-                return dt
-        # fallback: any ISO-looking string value in the payload
-        for val in deal.values():
-            if isinstance(val, str) and "T" in val:
-                dt = _parse_ts(val)
+        deal = cls._unwrap_deal(item)
+        for src in (item, deal):
+            for key in ("event_time", "close_time", "closed_at",
+                        "close_at", "deal_time", "time", "timestamp",
+                        "created_at", "create_time", "date", "open_time"):
+                dt = _parse_ts(src.get(key))
                 if dt is not None:
                     return dt
+        for src in (item, deal):
+            for val in src.values():
+                if isinstance(val, str) and "T" in val:
+                    dt = _parse_ts(val)
+                    if dt is not None:
+                        return dt
         return None
 
     def _daily_pnl(self, year: int, month: int):
@@ -838,7 +857,9 @@ class Bot:
             for deal in items or []:
                 key = None
                 if isinstance(deal, dict):
-                    key = (deal.get("id") or deal.get("deal_id")
+                    inner = self._unwrap_deal(deal)
+                    key = (inner.get("deal_id") or deal.get("id")
+                           or deal.get("deal_id")
                            or deal.get("dealId"))
                     if key is None:
                         stamp = self._deal_time(deal)

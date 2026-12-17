@@ -309,6 +309,34 @@ def test_calendar_fetch_chunks_long_range():
         bot_mod.HISTORY_START = old
     print("PASS calendar fetch chunks weekly + dedupes + 15 Dec floor")
 
+
+def test_real_exness_deal_schema():
+    # Regression 2026-12-18: live /kalender empty because history
+    # items are {event_time, deal:{profit:{amount,currency}}} and the
+    # parser expected a flat numeric profit.
+    item = {"event_time": "2026-12-17T13:45:31Z",
+            "deal": {"deal_id": "9001", "position_id": "7001",
+                     "type": "close", "direction": "buy",
+                     "instrument": "XAUUSD", "volume": "0.1",
+                     "price": "3676.96",
+                     "profit": {"amount": "50.00", "currency": "USC"},
+                     "create_time": "2026-12-17T13:45:31Z",
+                     "commission": "0"}}
+    assert Bot._deal_profit(item) == 50.0
+    assert Bot._deal_position_id(item) == "7001"
+    dt = Bot._deal_time(item)
+    assert dt is not None and dt.hour == 13 and dt.day == 17, dt
+
+    class Client:
+        def get_deals_history(self, *a, **k):
+            return [item]
+
+    b = make_bot(Client())
+    daily, unassigned = b._daily_pnl(2026, 12)
+    assert daily == {17: {"pnl": 50.0, "trades": 1}}, daily
+    assert unassigned == 0
+    print("PASS real Exness deal schema {event_time, deal.profit.amount}")
+
 TESTS = [v for k, v in sorted(globals().items())
          if k.startswith("test_") and callable(v)]
 
