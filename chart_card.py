@@ -22,7 +22,7 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -177,30 +177,33 @@ def save_wallpaper(image_bytes: bytes, path: str) -> tuple[int, int]:
     return img.size
 
 
+# Liquid-glass palette: soft, muted, lots of air. The user rejected
+# the ornate version as "terlalu lebay" -- keep this minimal.
+SOFT_GREEN = (94, 214, 164)
+SOFT_RED = (255, 122, 112)
+SOFT_GOLD = (232, 197, 116)
+INK = (245, 247, 250)
+INK2 = (196, 204, 218)   # secondary text
+INK3 = (150, 160, 178)   # tertiary text
+
+
 def _default_bg(w: int, h: int) -> Image.Image:
-    img = Image.new("RGB", (w, h), (10, 12, 22))
+    """Quiet dark gradient with one soft glow. Nothing else."""
+    img = Image.new("RGB", (w, h), (16, 20, 30))
     d = ImageDraw.Draw(img, "RGBA")
     for yy in range(h):
         t = yy / h
         d.line([(0, yy), (w, yy)],
-               fill=(int(14 + 8 * t), int(18 + 10 * t), int(40 - 16 * t)))
-    # soft gold + teal glows
-    for r in range(460, 0, -30):
+               fill=(int(22 - 8 * t), int(28 - 10 * t), int(44 - 18 * t)))
+    for r in range(520, 0, -40):
         d.ellipse([w - r, -r // 2, w + r // 2, r],
-                  fill=(240, 185, 11, 5))
-        d.ellipse([-r // 2, h - r, r, h + r // 2],
-                  fill=(38, 166, 154, 4))
-    # faint diagonal speed lines
-    for i in range(-4, 14):
-        x = i * 140
-        d.line([(x, h), (x + 420, 0)], fill=(255, 255, 255, 7), width=2)
+                  fill=(120, 160, 255, 4))
     return img
 
 
-def _background(w: int, h: int, wallpaper_path=None,
-                top_alpha: int = 70, bottom_alpha: int = 185) -> Image.Image:
-    """Wallpaper (or default art) darkened with a vertical gradient so
-    the photo stays visible at the top and text stays readable."""
+def _background(w: int, h: int, wallpaper_path=None) -> Image.Image:
+    """Wallpaper (or default art) with a gentle darkening so the
+    frosted panel and text stay readable without hiding the photo."""
     if wallpaper_path and os.path.exists(wallpaper_path):
         try:
             img = _cover(Image.open(wallpaper_path).convert("RGB"), w, h)
@@ -211,45 +214,44 @@ def _background(w: int, h: int, wallpaper_path=None,
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
     for yy in range(h):
-        alpha = int(top_alpha + (bottom_alpha - top_alpha) * (yy / h))
-        od.line([(0, yy), (w, yy)], fill=(5, 6, 12, alpha))
+        alpha = int(46 + 74 * (yy / h))
+        od.line([(0, yy), (w, yy)], fill=(8, 10, 16, alpha))
     return Image.alpha_composite(img.convert("RGBA"), overlay)
 
 
-def _glass(img: Image.Image, box, radius: int = 36,
-           fill=(10, 13, 24, 168), outline=(255, 255, 255, 46),
-           width: int = 2) -> ImageDraw.ImageDraw:
-    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    ld.rounded_rectangle(box, radius=radius, fill=fill,
-                         outline=outline, width=width)
-    img.alpha_composite(layer)
-    return ImageDraw.Draw(img)
+def _frosted(img: Image.Image, box, radius: int = 48):
+    """Liquid-glass panel: the wallpaper behind the panel, heavily
+    blurred and slightly darkened, with a hairline light border and
+    a soft top highlight. Returns a draw handle on ``img``."""
+    x0, y0, x1, y1 = [int(v) for v in box]
+    region = img.crop((x0, y0, x1, y1)).convert("RGB")
+    region = region.filter(ImageFilter.GaussianBlur(30))
+    region = ImageEnhance.Brightness(region).enhance(0.72)
+    region = ImageEnhance.Color(region).enhance(1.15)
+    tint = Image.new("RGBA", region.size, (255, 255, 255, 22))
+    region = Image.alpha_composite(region.convert("RGBA"), tint)
+    mask = Image.new("L", region.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [0, 0, region.width - 1, region.height - 1],
+        radius=radius, fill=255)
+    img.paste(region, (x0, y0), mask)
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle(box, radius=radius,
+                        outline=(255, 255, 255, 110), width=2)
+    # soft top sheen inside the panel
+    sheen = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sheen)
+    for i in range(90):
+        alpha = int(26 * (1 - i / 90))
+        sd.line([(x0 + radius, y0 + 3 + i), (x1 - radius, y0 + 3 + i)],
+                fill=(255, 255, 255, alpha))
+    img.alpha_composite(sheen)
+    d = ImageDraw.Draw(img)
+    return d
 
 
-def _bolt(d, cx, cy, size, fill=GOLD):
-    """Little lightning bolt (Killua energy) centred at cx, cy."""
-    s = size
-    pts = [(cx + 0.18 * s, cy - 0.55 * s), (cx - 0.32 * s, cy + 0.08 * s),
-           (cx - 0.02 * s, cy + 0.08 * s), (cx - 0.18 * s, cy + 0.55 * s),
-           (cx + 0.32 * s, cy - 0.08 * s), (cx + 0.02 * s, cy - 0.08 * s)]
-    d.polygon(pts, fill=fill)
-
-
-def _brand(d, cx, y, size=38):
-    label = "XAU ALIGNMENT"
-    w = _text_w(d, label, _font(size))
-    _bolt(d, cx - w / 2 - 34, y + size * 0.55, size * 1.15)
-    d.text((cx - w / 2, y), label, font=_font(size), fill=GOLD)
-    _bolt(d, cx + w / 2 + 34, y + size * 0.55, size * 1.15)
-
-
-def _accent_bar(d, x0, x1, y, accent, height=8):
-    for x in range(int(x0), int(x1)):
-        t = (x - x0) / max(x1 - x0, 1)
-        glow = 1 - abs(t - 0.5) * 2
-        col = tuple(int(c * (0.35 + 0.65 * glow)) for c in accent)
-        d.line([(x, y), (x, y + height)], fill=col + (255,))
+def _hairline(d, x0, x1, y):
+    d.line([(x0, y), (x1, y)], fill=(255, 255, 255, 60), width=1)
 
 
 def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
@@ -257,79 +259,75 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
                         balance_usc=None, duration_min=None,
                         title=None, subtitle=None,
                         wallpaper_path=None) -> bytes:
-    """Square PnL share card, glass-panel design over the wallpaper.
+    """Square PnL card, simple liquid-glass design.
     kind: 'tp' | 'sl' | 'time' | 'day' | None."""
     W = H = 1080
     img = _background(W, H, wallpaper_path)
-    win = pnl_usc is not None and pnl_usc > 0
-    accent = GREEN if win else RED if (pnl_usc or 0) < 0 else GOLD
-    kind_label = {"tp": "KENA TP", "sl": "KENA SL", "time": "TIME STOP",
-                  "day": "PNL HARI INI"}.get(kind, "POSISI DITUTUP")
+    accent = (SOFT_GREEN if (pnl_usc or 0) > 0
+              else SOFT_RED if (pnl_usc or 0) < 0 else SOFT_GOLD)
+    kind_label = {"tp": "Kena TP", "sl": "Kena SL", "time": "Time stop",
+                  "day": "PnL hari ini"}.get(kind, "Posisi ditutup")
 
-    # glass panel
-    box = [64, 150, W - 64, H - 110]
-    d = _glass(img, box, radius=44,
-               outline=accent + (120,), width=3)
-    _brand(d, W // 2, 196, 40)
+    box = [72, 132, W - 72, H - 132]
+    d = _frosted(img, box, radius=52)
+    left, right = 148, W - 148
 
-    # kind pill
-    pill = title or kind_label
-    pw = _text_w(d, pill, _font(36)) + 76
-    d.rounded_rectangle([(W - pw) / 2, 268, (W + pw) / 2, 340],
-                        radius=36, fill=accent + (255,))
-    _center(d, W // 2, 284, pill, _font(36),
-            (8, 10, 16) if accent != RED else WHITE)
-
-    meta = "   ".join(x for x in (
+    # top row: symbol left, kind pill right (translucent)
+    meta = "  ·  ".join(x for x in (
         symbol, (side or "").upper(),
-        f"LOT {lot}" if lot else "") if x)
-    _center(d, W // 2, 374, meta, _font(36), TEXT)
-    if subtitle:
-        _center(d, W // 2, 424, subtitle, _font(29), MUTED)
+        f"Lot {lot}" if lot else "") if x)
+    d.text((left, 208), meta, font=_font(30), fill=INK2)
+    pill = title or kind_label
+    pw = _text_w(d, pill, _font(28)) + 48
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rounded_rectangle(
+        [right - pw, 196, right, 252], radius=28,
+        fill=accent + (52,), outline=accent + (150,), width=1)
+    img.alpha_composite(layer)
+    d = ImageDraw.Draw(img)
+    _center(d, right - pw / 2, 208, pill, _font(28), accent)
 
-    # big PnL with soft shadow
-    big = "-" if pnl_usc is None else f"{pnl_usc:+,.2f} USC"
-    font_big = _font(104 if len(big) <= 13 else 88)
-    bw = _text_w(d, big, font_big)
-    d.text(((W - bw) / 2 + 4, 484), big, font=font_big,
-           fill=(0, 0, 0, 160))
-    d.text(((W - bw) / 2, 480), big, font=font_big, fill=accent + (255,))
+    if subtitle:
+        d.text((left, 272), subtitle, font=_font(27), fill=INK3)
+
+    # PnL, calm and large
+    big = "-" if pnl_usc is None else f"{pnl_usc:+,.2f}"
+    d.text((left, 356), big, font=_font(118), fill=INK)
+    unit_x = left + _text_w(d, big, _font(118)) + 22
+    d.text((unit_x, 432), "USC", font=_font(40), fill=INK2)
     if pnl_usc is not None:
         small = f"~ ${pnl_usc / 100:+,.2f}"
         if balance_usc:
             before = balance_usc - pnl_usc
             if before > 0:
-                small += f"    {pnl_usc / before * 100:+.1f}% dari modal"
-        _center(d, W // 2, 612, small, _font(38), WHITE)
+                small += f"   ·   {pnl_usc / before * 100:+.1f}% dari modal"
+        d.text((left, 510), small, font=_font(33), fill=accent)
 
-    _accent_bar(d, 150, W - 150, 688, accent)
+    _hairline(d, left, right, 606)
 
-    # stat boxes: Entry | Exit / Durasi | Modal tersisa
+    # plain stat grid, no boxes
     stats = []
     if entry:
-        stats.append(("ENTRY", f"${float(entry):,.2f}"))
+        stats.append(("Entry", f"${float(entry):,.2f}"))
     if exit_price:
-        stats.append(("EXIT", f"${float(exit_price):,.2f}"))
+        stats.append(("Exit", f"${float(exit_price):,.2f}"))
     if duration_min is not None:
-        stats.append(("DURASI", f"{duration_min:.0f} menit"))
+        stats.append(("Durasi", f"{duration_min:.0f} menit"))
     if balance_usc is not None:
-        stats.append(("MODAL TERSISA",
-                      f"{balance_usc:,.0f} USC"))
-    if stats:
-        cols = 2 if len(stats) > 1 else 1
-        bw2 = (W - 128 - 72 - (cols - 1) * 24) / cols
-        for i, (label, value) in enumerate(stats[:4]):
-            x = 100 + (i % cols) * (bw2 + 24)
-            y = 728 + (i // cols) * 118
-            d.rounded_rectangle([x, y, x + bw2, y + 100], radius=22,
-                                fill=(23, 28, 43, 255),
-                                outline=(120, 130, 155, 255), width=1)
-            _center(d, x + bw2 / 2, y + 14, label, _font(24), MUTED)
-            _center(d, x + bw2 / 2, y + 48, value, _font(36), WHITE)
+        stats.append(("Modal tersisa", f"{balance_usc:,.0f} USC"))
+    col_w = (right - left) / 2
+    for i, (label, value) in enumerate(stats[:4]):
+        x = left + (i % 2) * col_w
+        y = 648 + (i // 2) * 128
+        d.text((x, y), label, font=_font(26), fill=INK3)
+        d.text((x, y + 40), value, font=_font(40), fill=INK)
 
-    _center(d, W // 2, H - 72,
-            datetime.now(WIB).strftime("%d %b %Y, %H:%M WIB"),
-            _font(27), MUTED)
+    d.text((left, H - 208),
+           datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB"),
+           font=_font(26), fill=INK3)
+    brand = "XAU Alignment"
+    d.text((right - _text_w(d, brand, _font(26)), H - 208), brand,
+           font=_font(26), fill=INK3)
     out = io.BytesIO()
     img.convert("RGB").save(out, format="PNG")
     return out.getvalue()
@@ -338,27 +336,24 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
 MONTHS_ID = ["", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
              "Juli", "Agustus", "September", "Oktober", "November",
              "Desember"]
-DAYS_ID = ["SEN", "SEL", "RAB", "KAM", "JUM", "SAB", "MIN"]
-
-
-def _blend(base, color, t):
-    return tuple(int(b + (c - b) * t) for b, c in zip(base, color))
+DAYS_ID = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
 
 
 def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
                                wallpaper_path=None, today=None) -> bytes:
-    """Monthly profit calendar heatmap.
+    """Monthly profit calendar, simple liquid-glass design.
 
     ``daily``: {day_of_month: pnl_usc} or
-    {day: {"pnl": float, "trades": int}}. Days without trades stay
-    glassy-dark; green/red intensity scales with the month's biggest
-    day. ``today`` (a date) gets a gold ring."""
+    {day: {"pnl": float, "trades": int}}. Green/red tint intensity
+    scales with the month's biggest day; today gets a thin ring."""
     first_weekday, days_in_month = _calendar.monthrange(year, month)
     rows = (first_weekday + days_in_month + 6) // 7
     W = 1200
-    H = 660 + rows * 118 + 170
-    img = _background(W, H, wallpaper_path,
-                      top_alpha=80, bottom_alpha=200)
+    grid_y = 612
+    cell_h = 112
+    H = grid_y + rows * (cell_h + 12) + 190
+    img = _background(W, H, wallpaper_path)
+
     norm = {}
     for day, val in (daily or {}).items():
         if isinstance(val, dict):
@@ -370,79 +365,82 @@ def render_profit_calendar_png(year, month, daily, symbol="XAUUSD",
     trades = sum(v[1] for v in norm.values())
     win_days = sum(1 for v in norm.values() if v[0] > 0)
     loss_days = sum(1 for v in norm.values() if v[0] < 0)
-    best = max(norm.values(), key=lambda v: v[0], default=(0, 0))[0]
-    accent = GREEN if total > 0 else RED if total < 0 else GOLD
+    accent = (SOFT_GREEN if total > 0
+              else SOFT_RED if total < 0 else SOFT_GOLD)
 
-    box = [48, 56, W - 48, H - 56]
-    d = _glass(img, box, radius=44, outline=accent + (110,), width=3)
-    _brand(d, W // 2, 104, 38)
-    _center(d, W // 2, 162, "PROFIT CALENDAR", _font(58), WHITE)
-    _center(d, W // 2, 238, f"{MONTHS_ID[month]} {year}  -  {symbol}",
-            _font(34), MUTED)
+    box = [56, 64, W - 56, H - 64]
+    d = _frosted(img, box, radius=52)
+    left, right = 128, W - 128
 
-    # month total
-    total_txt = f"{total:+,.2f} USC"
-    _center(d, W // 2, 300, total_txt, _font(84), accent + (255,))
-    _center(d, W // 2, 404, f"~ ${total / 100:+,.2f}  bulan ini",
-            _font(32), TEXT)
-    _accent_bar(d, 170, W - 170, 468, accent)
+    d.text((left, 140), "Profit Calendar", font=_font(52), fill=INK)
+    d.text((left, 212), f"{MONTHS_ID[month]} {year}  ·  {symbol}",
+           font=_font(30), fill=INK2)
 
-    # stat chips
-    chips = [(f"{win_days}", "HARI PLUS"), (f"{loss_days}", "HARI MINUS"),
-             (f"{trades}", "TRADE"), (f"{best:+,.0f}", "TERBAIK (USC)")]
-    chip_w = (W - 96 - 80 - 3 * 18) / 4
-    for i, (value, label) in enumerate(chips):
-        x = 88 + i * (chip_w + 18)
-        d.rounded_rectangle([x, 500, x + chip_w, 596], radius=22,
-                            fill=(23, 28, 43, 255),
-                            outline=(120, 130, 155, 255), width=1)
-        _center(d, x + chip_w / 2, 514, value, _font(40), WHITE)
-        _center(d, x + chip_w / 2, 562, label, _font(21), MUTED)
+    d.text((left, 292), f"{total:+,.2f}", font=_font(88), fill=INK)
+    unit_x = left + _text_w(d, f"{total:+,.2f}", _font(88)) + 18
+    d.text((unit_x, 348), "USC", font=_font(34), fill=INK2)
+    d.text((left, 404),
+           f"~ ${total / 100:+,.2f} bulan ini   ·   "
+           f"{win_days} hari plus · {loss_days} hari minus · "
+           f"{trades} trade",
+           font=_font(29), fill=accent)
+    _hairline(d, left, right, 478)
 
-    # calendar grid (Monday first)
-    grid_x, grid_y = 88, 660
-    cell_w = (W - 176 - 6 * 14) / 7
-    cell_h = 104
+    grid_x = left
+    cell_w = (right - left - 6 * 12) / 7
     for i, name in enumerate(DAYS_ID):
-        cx = grid_x + i * (cell_w + 14) + cell_w / 2
-        _center(d, cx, grid_y - 38, name, _font(25),
-                GOLD if i >= 5 else MUTED)
+        cx = grid_x + i * (cell_w + 12) + cell_w / 2
+        _center(d, cx, grid_y - 52, name, _font(25), INK3)
+
+    # translucent day tints on their own layer so they blend
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ld = ImageDraw.Draw(layer)
     max_abs = max((abs(v[0]) for v in norm.values()), default=0) or 1
+    cells = {}
     for day in range(1, days_in_month + 1):
         idx = first_weekday + day - 1
         col, row = idx % 7, idx // 7
-        x = grid_x + col * (cell_w + 14)
-        y = grid_y + row * (cell_h + 14)
-        pnl, n = norm.get(day, (None, 0))
+        x = grid_x + col * (cell_w + 12)
+        y = grid_y + row * (cell_h + 12)
+        cells[day] = (x, y)
+        pnl, _n = norm.get(day, (None, 0))
         if pnl is None:
-            fill = (24, 29, 44, 255)
-            outline = (90, 100, 125, 255)
+            ld.rounded_rectangle([x, y, x + cell_w, y + cell_h],
+                                 radius=24, fill=(255, 255, 255, 10),
+                                 outline=(255, 255, 255, 34), width=1)
         else:
-            base = GREEN if pnl > 0 else RED if pnl < 0 else GOLD
-            t = 0.30 + 0.62 * min(abs(pnl) / max_abs, 1.0)
-            fill = _blend((16, 20, 32), base, t) + (235,)
-            outline = base + (200,)
+            base = SOFT_GREEN if pnl > 0 else SOFT_RED if pnl < 0 \
+                else SOFT_GOLD
+            alpha = int(58 + 104 * min(abs(pnl) / max_abs, 1.0))
+            ld.rounded_rectangle([x, y, x + cell_w, y + cell_h],
+                                 radius=24, fill=base + (alpha,),
+                                 outline=base + (140,), width=1)
+    img.alpha_composite(layer)
+    d = ImageDraw.Draw(img)
+
+    for day, (x, y) in cells.items():
+        pnl, n = norm.get(day, (None, 0))
         is_today = (today is not None and today.year == year
                     and today.month == month and today.day == day)
-        d.rounded_rectangle([x, y, x + cell_w, y + cell_h], radius=20,
-                            fill=fill,
-                            outline=(GOLD + (255,)) if is_today else outline,
-                            width=4 if is_today else 1)
-        d.text((x + 14, y + 10), str(day), font=_font(26),
-               fill=WHITE if pnl is not None else MUTED)
+        if is_today:
+            d.rounded_rectangle([x, y, x + cell_w, y + cell_h],
+                                radius=24, outline=(255, 255, 255, 220),
+                                width=2)
+        d.text((x + 16, y + 12), str(day), font=_font(25),
+               fill=INK if pnl is not None else INK3)
         if pnl is not None:
-            txt = f"{pnl:+,.0f}"
-            _center(d, x + cell_w / 2, y + 42, txt, _font(34), WHITE)
+            _center(d, x + cell_w / 2, y + 46, f"{pnl:+,.0f}",
+                    _font(33), INK)
             if n:
-                _center(d, x + cell_w / 2, y + 80, f"{n}x trade",
-                        _font(20), (255, 255, 255, 210))
+                _center(d, x + cell_w / 2, y + 84, f"{n}x",
+                        _font(21), INK2)
 
-    _center(d, W // 2, H - 128,
-            "Angka per hari dalam USC  -  zona waktu WIB",
-            _font(25), MUTED)
-    _center(d, W // 2, H - 90,
-            datetime.now(WIB).strftime("Dibuat %d %b %Y, %H:%M WIB"),
-            _font(24), MUTED)
+    foot_y = grid_y + rows * (cell_h + 12) + 36
+    d.text((left, foot_y), "Per hari dalam USC · WIB",
+           font=_font(25), fill=INK3)
+    stamp = datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB")
+    d.text((right - _text_w(d, stamp, _font(25)), foot_y), stamp,
+           font=_font(25), fill=INK3)
     out = io.BytesIO()
     img.convert("RGB").save(out, format="PNG")
     return out.getvalue()
