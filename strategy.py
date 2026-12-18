@@ -100,6 +100,7 @@ class StrategyConfig:
     ema_smc_sl_atr_mult: float = 2.0  # SMC SL = 2 x ATR12 (= 1R)
     ema_smc_tp_rr: float = 3.0        # SMC TP = 3R
     ema_smc_time_stop_bars: int = 48
+    ema_smc_tp_offset_usd: float = 0.50  # TP moved $0.50 closer (=5 USC lot 0.10, user 2026-12-19)
     ema_smc_min_history_bars: int = 261  # backtest signals start bar 260
 
 
@@ -119,6 +120,7 @@ class Signal:
     time_stop_bars: int = 0   # per-position; 0 = none (Wyckoff/alignment)
     step_lock: bool = False   # agent_ws only; ema_smc/snr_vwap native TP/SL
     atr_period: int = 14      # ATR length behind sig.atr (ema_smc: 12)
+    tp_offset_usd: float = 0.0  # TP shortened by this (ema_smc: 0.50)
 
 
 # ---------------------------------------------------------------------------
@@ -709,8 +711,9 @@ def evaluate_ema_smc_signal(
     """Chief: 1 position (caller enforces), first signal wins; on the
     same bar EMA outranks SMC (restart grid pair order: EMACross is
     scout A, SMC scout B; chief tie -> scout A). EMA10/20 cross:
-    SL 2.5xATR12, TP 1.5R, no time stop. SMC CHoCH swing5
-    (Pine-faithful smc_sides): SL 2xATR12, TP 3R, time stop 48 bars.
+    SL 2.5xATR12, TP 1.5R-$0.50, no time stop. SMC CHoCH swing5
+    (Pine-faithful smc_sides): SL 2xATR12, TP 3R-$0.50, TS48.
+    TP offset $0.50 = 5 USC at lot 0.10 (user 2026-12-19).
     No step-lock, no alignment gates; only history + spread cap."""
     cfg = cfg or StrategyConfig()
     if len(bars) < cfg.ema_smc_min_history_bars:
@@ -725,7 +728,7 @@ def evaluate_ema_smc_signal(
         side, scout, reason = ema_side, "ema", "ema10/20-cross"
         level = ef
         risk = cfg.ema_sl_atr_mult * atr
-        tp_dist = cfg.ema_tp_rr * risk
+        tp_dist = max(cfg.ema_tp_rr * risk - cfg.ema_smc_tp_offset_usd, 0.01)
         ts = 0
     else:
         smc_side = smc_sides(bars, cfg.ema_smc_swing)[-1]
@@ -734,7 +737,7 @@ def evaluate_ema_smc_signal(
         side, scout, reason = smc_side, "smc", "choch"
         level = bars[-1].close
         risk = cfg.ema_smc_sl_atr_mult * atr
-        tp_dist = cfg.ema_smc_tp_rr * risk
+        tp_dist = max(cfg.ema_smc_tp_rr * risk - cfg.ema_smc_tp_offset_usd, 0.01)
         ts = cfg.ema_smc_time_stop_bars
     entry = ask if side == 1 else bid
     return Signal(
@@ -744,4 +747,5 @@ def evaluate_ema_smc_signal(
         tp=entry + tp_dist * side,
         risk=risk, level=level, sweep_depth=0.0,
         vwap=0.0, atr=atr, scout=scout, reason=reason,
-        time_stop_bars=ts, atr_period=cfg.ema_smc_atr_period)
+        time_stop_bars=ts, atr_period=cfg.ema_smc_atr_period,
+        tp_offset_usd=cfg.ema_smc_tp_offset_usd)

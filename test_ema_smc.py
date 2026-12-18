@@ -82,7 +82,8 @@ def test_ema_cross_buy():
     assert sig and sig.scout == "ema" and sig.side == "buy"
     assert sig.time_stop_bars == 0 and sig.step_lock is False
     assert abs(sig.risk - 2.5 * sig.atr) < 1e-9
-    assert abs((sig.tp - sig.entry_price) - 1.5 * sig.risk) < 1e-9
+    assert abs((sig.tp - sig.entry_price) - (1.5 * sig.risk - 0.50)) < 1e-9
+    assert sig.tp_offset_usd == 0.50
     print("PASS EMA cross buy SL2.5ATR TP1.5R no TS")
 
 
@@ -118,7 +119,8 @@ def test_smc_choch_buy_sell_settings():
     assert sig and sig.scout == "smc" and sig.side == "buy"
     assert sig.time_stop_bars == 48 and sig.step_lock is False
     assert abs(sig.risk - 2.0 * sig.atr) < 1e-9
-    assert abs((sig.tp - sig.entry_price) - 3.0 * sig.risk) < 1e-9
+    assert abs((sig.tp - sig.entry_price) - (3.0 * sig.risk - 0.50)) < 1e-9
+    assert sig.tp_offset_usd == 0.50
     sell = smc_sell_bars()
     assert smc_sides(sell, 5)[-1] == -1
     sig = evaluate_ema_smc_signal(sell, 89.0, 89.35, 0.35, CFG)
@@ -289,12 +291,12 @@ def test_entry_notification_names_scout_r_rr_ts():
     text = telegram_notify.format_entry(sig, 0.05, "XAUUSD", 5)
     assert "EMA10/20 Cross" in text and "R = $" in text
     assert "ATR(12)" in text
-    assert "1.5R" in text and "tanpa time stop" in text
+    assert "TP offset: -$0.50" in text and "tanpa time stop" in text
     assert "Step-lock" not in text and "EMA+SMC" in text
     sig2 = evaluate_ema_smc_signal(smc_buy_bars(), 111.0, 111.35,
                                    0.35, CFG)
     text2 = telegram_notify.format_entry(sig2, 0.1, "XAUUSD", 5)
-    assert "SMC CHoCH" in text2 and "3.0R" in text2
+    assert "SMC CHoCH" in text2 and "TP offset: -$0.50" in text2
     assert "48 bar" in text2 and "Step-lock" not in text2
     print("PASS entry Telegram: scout, R, TP RR, TS, no step-lock")
 

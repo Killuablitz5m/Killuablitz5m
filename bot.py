@@ -110,6 +110,7 @@ class BotConfig:
         min_body_usd=_env_float("MIN_BODY_USD", 0.8),
         atr_period=_env_int("ATR_PERIOD", 14),
         ema_smc_atr_period=_env_int("ATR_LEN", 12),
+        ema_smc_tp_offset_usd=_env_float("TP_OFFSET_USD", 0.5),
         atr_min=_env_float("ATR_MIN", 0.80),
         atr_max=_env_float("ATR_MAX", 10.00),
         min_rr=_env_float("MIN_RR", 1.2),
@@ -235,14 +236,15 @@ class Bot:
                 "(blocker=reentry-same-bar), tie EMA menang atas SMC, "
                 "EMA%d/%d cross SL %.1fxATR%d TP %.1fR tanpa time stop, "
                 "SMC CHoCH swing%d SL %.1fxATR%d TP %.1fR time stop %d "
-                "bar, TANPA step-lock/alignment/jam trading/max-trade/"
+                "bar, TP dimajukan $%.2f (offset spread), TANPA step-lock/alignment/jam trading/max-trade/"
                 "ATR filter; lot dari FIXED_LOT=%.2f",
                 s.ema_smc_min_history_bars, s.max_spread_usd,
                 s.ema_fast, s.ema_slow, s.ema_sl_atr_mult,
                 s.ema_smc_atr_period, s.ema_tp_rr,
                 s.ema_smc_swing, s.ema_smc_sl_atr_mult,
                 s.ema_smc_atr_period, s.ema_smc_tp_rr,
-                s.ema_smc_time_stop_bars, s.fixed_lot)
+                s.ema_smc_time_stop_bars, s.ema_smc_tp_offset_usd,
+                s.fixed_lot)
         if cfg.strategy_name == "snr_vwap":
             s = cfg.strategy
             log.info(
@@ -859,11 +861,12 @@ class Bot:
         if sig is not None:
             log.info("Scan %s C=%.2f - SINYAL scout=%s %s %s "
                      "EMA=%s SMC=%s ema10=%.2f ema20=%.2f ATR12=%.2f "
-                     "R=%.2f TS=%s spread=%.2f",
+                     "R=%.2f TPoff=$%.2f TS=%s spread=%.2f",
                      closed.time.strftime("%H:%M"), closed.close,
                      sig.scout, sig.side.upper(), sig.reason, ema, smc,
                      diag["ema_fast"], diag["ema_slow"], diag["atr"],
-                     sig.risk, sig.time_stop_bars or "none", spread_usd)
+                     sig.risk, sig.tp_offset_usd,
+                     sig.time_stop_bars or "none", spread_usd)
             self._open_signal(sig, new_bar_start)
             return
         if diag["history"] < cfg.ema_smc_min_history_bars:
