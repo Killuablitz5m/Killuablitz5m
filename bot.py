@@ -25,6 +25,7 @@ touching the API for trading (reads still happen).
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -37,15 +38,25 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from exness_client import ExnessApiError, ExnessClient, ExnessWS
-from strategy import (Candle, Signal, StrategyConfig, atr_wilder,
-                      avg_volume, bars_since_open, evaluate_signal,
-                      fixed_lot, round_price)
+from strategy import (Candle, Signal, StrategyConfig, agent_diagnostics,
+                      atr_wilder, avg_volume, bars_since_open,
+                      ema_smc_diagnostics, evaluate_agent_signal,
+                      evaluate_ema_smc_signal, evaluate_signal,
+                      evaluate_snr_vwap_signal, fixed_lot,
+                      lock_exit_hit, round_price, snr_vwap_diagnostics,
+                      step_lock_offset)
 import chart_card
 import telegram_notify
 
 log = logging.getLogger("xau-sweep.bot")
 
-BOT_COMMENT = "xau-sweep-v1"
+BOT_COMMENT = "xau-agent-ema-smc-v1"
+# Agent position state (scout/R/lock) persisted next to the process so
+# a restart can resume step-lock on OUR position. A Railway redeploy
+# resets the container filesystem; then the position is adopted as
+# unknown and managed broker-TP/SL only (see _adopt_snapshot_position).
+POSITION_STATE_PATH = os.getenv("POSITION_STATE_PATH",
+                                "position_state.json")
 # PnL-card wallpaper sent by the owner via Telegram. Lives in the
 # container filesystem: survives restarts of the process, but a
 # Railway redeploy resets it to the default card background.
@@ -82,6 +93,9 @@ class BotConfig:
         default_factory=lambda: _env_int("SNAPSHOT_POLL_SECONDS", 60))
     bootstrap_bars: int = field(
         default_factory=lambda: _env_int("BOOTSTRAP_BARS", 300))
+    # ema_smc (default in this prep copy) | snr_vwap | agent_ws | alignment
+    strategy_name: str = field(default_factory=lambda: os.getenv(
+        "STRATEGY", "ema_smc").strip().lower())
     strategy: StrategyConfig = field(default_factory=lambda: StrategyConfig(
         round_step=_env_float("ROUND_STEP", 5.0),
         sweep_min=_env_float("SWEEP_MIN", 0.15),
@@ -95,6 +109,7 @@ class BotConfig:
         doji_body_ratio=_env_float("DOJI_BODY_RATIO", 0.10),
         min_body_usd=_env_float("MIN_BODY_USD", 0.8),
         atr_period=_env_int("ATR_PERIOD", 14),
+        ema_smc_atr_period=_env_int("ATR_LEN", 12),
         atr_min=_env_float("ATR_MIN", 0.80),
         atr_max=_env_float("ATR_MAX", 10.00),
         min_rr=_env_float("MIN_RR", 1.2),
@@ -183,6 +198,16 @@ class Bot:
         self._snapshot_keys_logged = False
         self.started_at = time.time()
         self.last_bar_time: datetime | None = None
+        self._lock_thread_running = False
+        self._exit_bar_override: datetime | None = None
+        # Chief rule from the Python backtest: no re-entry on the bar
+        # where the previous position exited (audit 2026-12-18:
+        # same-bar re-entry cost -1,918 USC vs backtest). Persisted
+        # in the position state file so a restart mid-bar keeps it.
+        self.last_exit_bar: datetime | None = None
+        saved = self._load_position_state()
+        if saved and saved.get("last_exit_bar"):
+            self.last_exit_bar = _parse_ts(saved["last_exit_bar"])
 
     # -- time helpers ------------------------------------------------------
     def _now_tz(self) -> datetime:
@@ -194,8 +219,56 @@ class Bot:
     # -- startup -------------------------------------------------------------
     def startup(self) -> None:
         cfg = self.cfg
-        log.info("Starting XAU sweep bot: %s %dm lot=%s dry_run=%s",
-                 cfg.symbol, cfg.interval, cfg.strategy.fixed_lot, cfg.dry_run)
+        if cfg.strategy_name not in ("ema_smc", "snr_vwap", "agent_ws",
+                                     "alignment"):
+            log.warning("STRATEGY=%r tidak dikenal; pakai ema_smc",
+                        cfg.strategy_name)
+            cfg.strategy_name = "ema_smc"
+        log.info("Starting XAU bot: strategy=%s %s %dm lot=%s dry_run=%s",
+                 cfg.strategy_name, cfg.symbol, cfg.interval,
+                 cfg.strategy.fixed_lot, cfg.dry_run)
+        if cfg.strategy_name == "ema_smc":
+            s = cfg.strategy
+            log.info(
+                "Agent gates: history>=%d bars, spread<=$%.2f, 1 posisi, "
+                "re-entry diblokir di bar exit yang sama "
+                "(blocker=reentry-same-bar), tie EMA menang atas SMC, "
+                "EMA%d/%d cross SL %.1fxATR%d TP %.1fR tanpa time stop, "
+                "SMC CHoCH swing%d SL %.1fxATR%d TP %.1fR time stop %d "
+                "bar, TANPA step-lock/alignment/jam trading/max-trade/"
+                "ATR filter; lot dari FIXED_LOT=%.2f",
+                s.ema_smc_min_history_bars, s.max_spread_usd,
+                s.ema_fast, s.ema_slow, s.ema_sl_atr_mult,
+                s.ema_smc_atr_period, s.ema_tp_rr,
+                s.ema_smc_swing, s.ema_smc_sl_atr_mult,
+                s.ema_smc_atr_period, s.ema_smc_tp_rr,
+                s.ema_smc_time_stop_bars, s.fixed_lot)
+        if cfg.strategy_name == "snr_vwap":
+            s = cfg.strategy
+            log.info(
+                "Agent gates: history>=%d bars, spread<=$%.2f, 1 posisi, "
+                "re-entry diblokir di bar exit yang sama "
+                "(blocker=reentry-same-bar), "
+                "SNR swing%d SL %.1fxATR TP %.1fR time stop %d bar, "
+                "VWAP reclaim harian WIB SL %.1fxATR TP %.1fR tanpa "
+                "time stop, TANPA step-lock/alignment/jam trading/"
+                "max-trade/ATR filter; volume VWAP live = tick count "
+                "Exness (backtest OANDA, bisa divergen)",
+                s.snr_vwap_min_history_bars, s.max_spread_usd,
+                s.snr_swing, s.snr_sl_atr_mult, s.snr_tp_rr,
+                s.snr_time_stop_bars, s.vwap_sl_atr_mult, s.vwap_tp_rr)
+        if cfg.strategy_name == "agent_ws":
+            s = cfg.strategy
+            log.info(
+                "Agent gates: history>=%d bars, spread<=$%.2f, 1 posisi, "
+                "Wyckoff range%d vol%.1fx, SMC swing%d, SL %.1fxATR "
+                "TP %.1fR, SMC time stop %d bar, step-lock +1R BE "
+                "+1.5R lock +0.5R; TANPA jam trading/max-trade/ATR "
+                "filter/alignment gates",
+                s.agent_min_history_bars, s.max_spread_usd,
+                s.agent_range_bars, s.agent_vol_mult, s.agent_swing,
+                s.agent_sl_atr_mult, s.agent_tp_rr,
+                s.agent_smc_time_stop_bars)
         ap = self.client.discover_access_point()
         log.info("Access Point: %s", ap)
         acct = self.client.get_account()
@@ -240,7 +313,8 @@ class Bot:
             cfg.dry_run, cfg.account_id,
             cfg.strategy.tp_flat, cfg.strategy.sl_flat,
             cfg.strategy.max_trades_day,
-            balance_usc=self._fetch_balance_usc()))
+            balance_usc=self._fetch_balance_usc(),
+            strategy_name=cfg.strategy_name))
         log.info("Startup complete: %d closed bars, trades today=%d, "
                  "position=%s", len(self.bars), self.trades_today,
                  bool(self.position))
@@ -356,11 +430,22 @@ class Bot:
                              "%d closed bars", window, len(fetched))
                 bars = fetched
         self.bars = bars[-500:]
-        if len(self.bars) < self.cfg.strategy.vol_lookback + 2:
+        need = (self.cfg.strategy.ema_smc_min_history_bars
+                if self.cfg.strategy_name == "ema_smc"
+                else self.cfg.strategy.snr_vwap_min_history_bars
+                if self.cfg.strategy_name == "snr_vwap"
+                else self.cfg.strategy.agent_min_history_bars
+                if self.cfg.strategy_name == "agent_ws"
+                else self.cfg.strategy.vol_lookback + 2)
+        if len(self.bars) < need:
             log.warning(
                 "Bootstrap returned only %d closed bars (need %d+); signals "
                 "stay blocked until live ticks fill the history",
-                len(self.bars), self.cfg.strategy.vol_lookback + 2)
+                len(self.bars), need)
+        else:
+            log.info("Bootstrap history ok: %d closed bars (need %d+), "
+                     "last bar %s", len(self.bars), need,
+                     self.bars[-1].time if self.bars else None)
 
     @staticmethod
     def _parse_candle(item: dict) -> Candle | None:
@@ -419,19 +504,151 @@ class Bot:
                 return out
         return []
 
-    def _tracked_position(self, pos: dict, open_bar) -> dict:
-        return {
-            "position_id": str(pos.get("position_id")),
+    # -- agent position state persistence ---------------------------------
+    def _save_position_state(self) -> None:
+        pos = self.position
+        try:
+            state: dict = {}
+            if pos and pos.get("agent_managed"):
+                state = {k: pos.get(k) for k in (
+                    "position_id", "side", "open_price", "volume", "tp",
+                    "sl", "scout", "reason", "risk", "locked_offset",
+                    "lock_mode", "sltp_order_id", "time_stop_bars",
+                    "step_lock")}
+                state["open_bar_start"] = (
+                    pos["open_bar_start"].isoformat()
+                    if pos.get("open_bar_start") else None)
+                state["open_time"] = (
+                    pos["open_time"].isoformat()
+                    if pos.get("open_time") else None)
+            # last_exit_bar persists even when flat: it is the
+            # same-bar re-entry block (see __init__). A stale value
+            # is harmless — it only blocks its exact bar.
+            exit_bar = getattr(self, "last_exit_bar", None)
+            if exit_bar is not None:
+                state["last_exit_bar"] = exit_bar.isoformat()
+            if not state:
+                if os.path.exists(POSITION_STATE_PATH):
+                    os.remove(POSITION_STATE_PATH)
+                return
+            with open(POSITION_STATE_PATH, "w") as f:
+                json.dump(state, f)
+        except Exception as e:
+            log.warning("Position state save failed: %s", e)
+
+    def _record_exit_bar(self, exit_bar: datetime | None = None) -> None:
+        """Record the bar on which the previous position exited.
+
+        Entry is blocked on that bar's signal (blocker=
+        reentry-same-bar) and allowed from the next bar, matching
+        the Python backtest chief (signal_i <= last_exit rejected).
+        Broker TP/SL exits are observed via snapshot/event during
+        (or just after) the exit bar, so the current forming bar
+        is recorded; if observation is late, the first flat scan
+        is blocked instead — conservative, never looser than the
+        backtest. Adopted-unknown positions count too."""
+        bar = exit_bar or (getattr(self, "cur", None) or {}).get("time") \
+            or getattr(self, "last_bar_time", None)
+        if bar is None:
+            try:
+                bar = _floor_bar(self._now_tz(), self.cfg.interval)
+            except Exception:
+                bar = _floor_bar(datetime.now(timezone.utc),
+                                 self.cfg.interval)
+        self.last_exit_bar = _floor_bar(bar, self.cfg.interval)
+        log.info("Exit bar tercatat %s: entry diblokir di bar ini "
+                 "(blocker=reentry-same-bar), boleh lagi bar "
+                 "berikutnya", self.last_exit_bar.strftime("%H:%M"))
+
+    @staticmethod
+    def _load_position_state() -> dict | None:
+        try:
+            with open(POSITION_STATE_PATH) as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _sltp_order_for(snapshot: dict, position_id: str) -> dict | None:
+        """The position's SL/TP live on a separate active order of
+        type 'sltp' linked by position_id (official Order schema)."""
+        orders = snapshot.get("orders") if isinstance(snapshot, dict) \
+            else None
+        for order in orders or []:
+            if not isinstance(order, dict):
+                continue
+            if str(order.get("order_type", "")).lower() != "sltp":
+                continue
+            if str(order.get("position_id")) != str(position_id):
+                continue
+            if str(order.get("state", "placed")).lower() in (
+                    "placed", "pending_new"):
+                return order
+        return None
+
+    def _tracked_position(self, pos: dict, open_bar,
+                          snapshot: dict | None = None) -> dict:
+        """Adopt a broker position. Agent management (step-lock /
+        time stop) resumes ONLY when persisted state matches this
+        position_id; otherwise it is adopted-unknown: broker TP/SL
+        (read from its sltp order) stay untouched."""
+        pos_id = str(pos.get("position_id"))
+        sltp = self._sltp_order_for(snapshot or {}, pos_id)
+        tracked = {
+            "position_id": pos_id,
             "side": str(pos.get("direction", "")).lower(),
             "open_price": float(pos.get("open_price", 0) or 0),
             "volume": str(pos.get("volume", "")),
             "open_bar_start": open_bar,
             "open_time": _parse_ts(pos.get("create_time")),
-            "tp": _find_number(pos, ("take_profit_price", "take_profit",
-                                     "tp_price", "tp")),
-            "sl": _find_number(pos, ("stop_loss_price", "stop_loss",
-                                     "sl_price", "sl")),
+            "tp": _find_number(sltp or pos, ("take_profit_price",
+                                             "take_profit", "tp")),
+            "sl": _find_number(sltp or pos, ("stop_loss_price",
+                                             "stop_loss", "sl")),
+            "sltp_order_id": (str(sltp.get("order_id"))
+                              if sltp and sltp.get("order_id") else None),
+            "scout": "unknown",
+            "reason": "adopted",
+            "risk": None,
+            "locked_offset": None,
+            "lock_mode": None,
+            "time_stop_bars": 0,
+            "step_lock": False,
+            "agent_managed": False,
         }
+        saved = self._load_position_state()
+        own_scouts = {"ema_smc": ("ema", "smc"),
+                      "snr_vwap": ("snr", "vwap"),
+                      "agent_ws": ("wyckoff", "smc")}.get(
+                          self.cfg.strategy_name, ())
+        if saved and str(saved.get("position_id")) == pos_id \
+                and saved.get("scout") in own_scouts:
+            for key in ("scout", "reason", "risk", "locked_offset",
+                        "lock_mode", "time_stop_bars", "step_lock"):
+                tracked[key] = saved.get(key)
+            tracked["sltp_order_id"] = (
+                tracked["sltp_order_id"] or saved.get("sltp_order_id"))
+            if saved.get("open_bar_start"):
+                tracked["open_bar_start"] = _parse_ts(
+                    saved["open_bar_start"]) or open_bar
+            tracked["agent_managed"] = True
+            log.info("Resumed agent position %s scout=%s R=%s lock=%s",
+                     pos_id, tracked["scout"], tracked["risk"],
+                     tracked["locked_offset"])
+        return tracked
+
+    def _announce_adopted(self) -> None:
+        pos = self.position
+        if not pos or pos.get("agent_managed"):
+            return
+        log.warning(
+            "Adopted-unknown position %s %s @ %s: step-lock/time-stop "
+            "OFF, broker TP=%s SL=%s dibiarkan",
+            pos["position_id"], pos["side"], pos["open_price"],
+            pos.get("tp"), pos.get("sl"))
+        telegram_notify.notify(telegram_notify.format_adopted_unknown(
+            self.cfg.symbol, pos.get("side"), pos.get("open_price"),
+            pos.get("sl"), pos.get("tp")))
 
     def _adopt_snapshot_position(self) -> None:
         try:
@@ -452,10 +669,11 @@ class Bot:
             open_bar = (_floor_bar(created.astimezone(self.tz),
                                    self.cfg.interval) if created else
                         _floor_bar(self._now_tz(), self.cfg.interval))
-            self.position = self._tracked_position(pos, open_bar)
+            self.position = self._tracked_position(pos, open_bar, snap)
             log.info("Adopted open position %s %s @ %s (bar %s)",
                      self.position["position_id"], self.position["side"],
                      self.position["open_price"], open_bar)
+            self._announce_adopted()
             return
 
     def reconcile_snapshot(self) -> None:
@@ -482,6 +700,8 @@ class Bot:
                 closed_id = self.position["position_id"]
                 closed_pos = dict(self.position)
                 self.position = None
+                self._record_exit_bar()
+                self._save_position_state()
             elif mine and not self.position:
                 log.info("Found untracked open position %s; adopting",
                          mine.get("position_id"))
@@ -489,7 +709,8 @@ class Bot:
                 open_bar = (_floor_bar(created.astimezone(self.tz),
                                        self.cfg.interval) if created else
                             _floor_bar(self._now_tz(), self.cfg.interval))
-                self.position = self._tracked_position(mine, open_bar)
+                self.position = self._tracked_position(mine, open_bar, snap)
+                self._announce_adopted()
         if closed_id is not None:
             self._notify_close_async(
                 "TP / SL kena (posisi tutup oleh server)",
@@ -522,11 +743,13 @@ class Bot:
                 self.cur = {"time": bar_start, "open": bid, "high": bid,
                             "low": bid, "close": bid, "volume": 1}
                 self._on_bar_close(closed)
+                self._maybe_step_lock(bid, ask)
             else:
                 self.cur["high"] = max(self.cur["high"], bid)
                 self.cur["low"] = min(self.cur["low"], bid)
                 self.cur["close"] = bid
                 self.cur["volume"] += 1
+                self._maybe_step_lock(bid, ask)
 
     def on_event(self, msg: dict) -> None:
         # Transaction events: used to notice closes promptly; snapshot
@@ -550,12 +773,24 @@ class Bot:
                     closed_id = self.position["position_id"]
                     closed_pos = dict(self.position)
                     self.position = None
+                    self._record_exit_bar()
+                    self._save_position_state()
         if closed_id is not None:
             self._notify_close_async(
                 "TP / SL kena (posisi tutup oleh server)",
                 closed_id, position=closed_pos)
 
-    # -- bar close: optional time stop (off by default), then signal ------------------------------
+    # -- bar close: per-position time stop, then signal -------------------
+    def _position_time_stop_limit(self) -> int:
+        pos = self.position or {}
+        if pos.get("agent_managed"):
+            return int(pos.get("time_stop_bars") or 0)
+        if pos.get("scout") in ("wyckoff", "smc", "snr", "vwap", "ema"):
+            return int(pos.get("time_stop_bars") or 0)
+        if self.cfg.strategy_name in ("agent_ws", "snr_vwap", "ema_smc"):
+            return 0  # adopted-unknown: never time-stop blindly
+        return self.cfg.strategy.time_stop_bars
+
     def _on_bar_close(self, closed: Candle) -> None:
         self.last_bar_time = closed.time
         self.bars.append(closed)
@@ -565,22 +800,45 @@ class Bot:
         if self.position is not None:
             elapsed = bars_since_open(self.position["open_bar_start"],
                                       new_bar_start, self.cfg.interval)
-            limit = self.cfg.strategy.time_stop_bars
+            limit = self._position_time_stop_limit()
             if limit and elapsed >= limit:
-                log.info("Time stop: position open %d bars, closing",
-                         elapsed)
+                log.info("Time stop: scout=%s position open %d bars "
+                         "(limit %d), closing",
+                         self.position.get("scout"), elapsed, limit)
+                self._exit_bar_override = closed.time
                 self._close_position(
-                    f"Time stop ({limit} bar, harga tidak jalan)")
+                    f"Time stop {self.position.get('scout')} "
+                    f"({limit} bar)")
             else:
-                log.info("Scan %s C=%.2f - posisi terbuka (bar ke-%d)",
+                log.info("Scan %s C=%.2f - posisi terbuka scout=%s "
+                         "bar ke-%d lock=%s (sinyal scout diabaikan, "
+                         "1 posisi)",
                          closed.time.strftime("%H:%M"), closed.close,
-                         elapsed)
+                         self.position.get("scout"), elapsed,
+                         self.position.get("locked_offset"))
+            return
+        exit_bar = getattr(self, "last_exit_bar", None)
+        if exit_bar is not None and closed.time == exit_bar:
+            log.info("Scan %s C=%.2f - blocker=reentry-same-bar "
+                     "(posisi sebelumnya exit di bar ini; entry baru "
+                     "mulai bar berikutnya, sesuai aturan chief "
+                     "backtest)", closed.time.strftime("%H:%M"),
+                     closed.close)
             return
         if self.last_bid is None or self.last_ask is None:
             log.info("Scan %s C=%.2f - nunggu tick harga",
                      closed.time.strftime("%H:%M"), closed.close)
             return
         spread_usd = self.last_ask - self.last_bid
+        if self.cfg.strategy_name == "ema_smc":
+            self._scan_ema_smc(closed, new_bar_start, spread_usd)
+            return
+        if self.cfg.strategy_name == "snr_vwap":
+            self._scan_snr_vwap(closed, new_bar_start, spread_usd)
+            return
+        if self.cfg.strategy_name == "agent_ws":
+            self._scan_agent(closed, new_bar_start, spread_usd)
+            return
         day_start = self._day_start(new_bar_start)
         sig = evaluate_signal(
             self.bars, day_start, self.last_bid, self.last_ask, spread_usd,
@@ -588,49 +846,264 @@ class Bot:
         if sig is not None:
             self._open_signal(sig, new_bar_start)
         else:
-            cfg = self.cfg.strategy
-            atr = atr_wilder(self.bars, cfg.atr_period)
-            avg_vol = avg_volume(self.bars, cfg.vol_lookback)
-            rng = closed.high - closed.low
-            if not (cfg.start_hour <= new_bar_start.hour < cfg.end_hour):
-                reason = (f"di luar jam trading "
-                          f"({cfg.start_hour:02d}:00-{cfg.end_hour:02d}:00 "
-                          f"{self.cfg.tz_name})")
-            elif spread_usd > cfg.max_spread_usd:
-                reason = f"spread ${spread_usd:.2f} > ${cfg.max_spread_usd:.2f}"
-            elif (cfg.max_trades_day > 0
-                  and self.trades_today >= cfg.max_trades_day):
-                reason = (f"max trade hari ini "
-                          f"({self.trades_today}/{cfg.max_trades_day})")
-            elif (cfg.use_atr_filter and atr is not None
-                  and not (cfg.atr_min <= atr <= cfg.atr_max)):
-                reason = (f"ATR {atr:.2f} di luar "
-                          f"{cfg.atr_min:.2f}-{cfg.atr_max:.2f}")
-            elif (avg_vol is not None
-                  and closed.volume < cfg.vol_mult * avg_vol):
-                reason = (f"volume kurang ({closed.volume:.0f} < "
-                          f"{cfg.vol_mult}x avg {avg_vol:.0f})")
-            elif len(self.bars) >= 3:
-                c1, c2, c3 = self.bars[-3], self.bars[-2], self.bars[-1]
-                cols = "".join("H" if b.close > b.open else
-                               "M" if b.close < b.open else "D"
-                               for b in (c1, c2, c3))
-                align_b = abs(min(c2.open, c2.close)
-                              - min(c3.open, c3.close))
-                align_s = abs(max(c2.open, c2.close)
-                              - max(c3.open, c3.close))
-                lw2 = min(c2.open, c2.close) - c2.low
-                lw3 = min(c3.open, c3.close) - c3.low
-                uw2 = c2.high - max(c2.open, c2.close)
-                uw3 = c3.high - max(c3.open, c3.close)
-                reason = (f"nggak ada setup alignment (warna {cols}, "
-                          f"sejajar bawah ${align_b:.2f} wick bwh "
-                          f"${lw2:.2f}v${lw3:.2f}, sejajar atas "
-                          f"${align_s:.2f} wick ats ${uw2:.2f}v${uw3:.2f})")
+            self._log_alignment_scan(closed, new_bar_start, spread_usd)
+
+    def _scan_ema_smc(self, closed: Candle, new_bar_start: datetime,
+                      spread_usd: float) -> None:
+        cfg = self.cfg.strategy
+        diag = ema_smc_diagnostics(self.bars, cfg)
+        sig = evaluate_ema_smc_signal(self.bars, self.last_bid,
+                                      self.last_ask, spread_usd, cfg)
+        ema = {1: "BUY", -1: "SELL", 0: "-"}[diag["ema_side"]]
+        smc = {1: "BUY", -1: "SELL", 0: "-"}[diag["smc_side"]]
+        if sig is not None:
+            log.info("Scan %s C=%.2f - SINYAL scout=%s %s %s "
+                     "EMA=%s SMC=%s ema10=%.2f ema20=%.2f ATR12=%.2f "
+                     "R=%.2f TS=%s spread=%.2f",
+                     closed.time.strftime("%H:%M"), closed.close,
+                     sig.scout, sig.side.upper(), sig.reason, ema, smc,
+                     diag["ema_fast"], diag["ema_slow"], diag["atr"],
+                     sig.risk, sig.time_stop_bars or "none", spread_usd)
+            self._open_signal(sig, new_bar_start)
+            return
+        if diag["history"] < cfg.ema_smc_min_history_bars:
+            blocker = (f"history {diag['history']}/"
+                       f"{cfg.ema_smc_min_history_bars} bar")
+        elif spread_usd > cfg.max_spread_usd:
+            blocker = (f"spread ${spread_usd:.2f} > "
+                       f"${cfg.max_spread_usd:.2f}")
+        else:
+            blocker = "nggak ada setup scout"
+        log.info("Scan %s C=%.2f - %s (EMA=%s SMC=%s ema10=%.2f "
+                 "ema20=%.2f ATR12=%.2f spread=%.2f)",
+                 closed.time.strftime("%H:%M"), closed.close, blocker,
+                 ema, smc, diag["ema_fast"], diag["ema_slow"],
+                 diag["atr"], spread_usd)
+
+    def _scan_snr_vwap(self, closed: Candle, new_bar_start: datetime,
+                       spread_usd: float) -> None:
+        cfg = self.cfg.strategy
+        diag = snr_vwap_diagnostics(self.bars, cfg)
+        sig = evaluate_snr_vwap_signal(self.bars, self.last_bid,
+                                       self.last_ask, spread_usd, cfg)
+        snr = {1: "BUY", -1: "SELL", 0: "-"}[diag["snr_side"]]
+        vw = {1: "BUY", -1: "SELL", 0: "-"}[diag["vwap_side"]]
+        partial = ""
+        start = diag["vwap_day_start"]
+        if start is not None and (start.hour, start.minute) > (0, 5):
+            partial = (f" VWAP-partial(dari {start.strftime('%H:%M')} "
+                       f"WIB, {diag['vwap_bars_today']} bar)")
+        if sig is not None:
+            log.info("Scan %s C=%.2f - SINYAL scout=%s %s %s "
+                     "SNR=%s VWAP=%s vwap=%.2f swing %.2f-%.2f "
+                     "ATR=%.2f R=%.2f TS=%s spread=%.2f%s",
+                     closed.time.strftime("%H:%M"), closed.close,
+                     sig.scout, sig.side.upper(), sig.reason, snr, vw,
+                     diag["vwap"], diag["swing_lo"], diag["swing_hi"],
+                     diag["atr"], sig.risk,
+                     sig.time_stop_bars or "none", spread_usd, partial)
+            self._open_signal(sig, new_bar_start)
+            return
+        if diag["history"] < cfg.snr_vwap_min_history_bars:
+            blocker = (f"history {diag['history']}/"
+                       f"{cfg.snr_vwap_min_history_bars} bar")
+        elif spread_usd > cfg.max_spread_usd:
+            blocker = (f"spread ${spread_usd:.2f} > "
+                       f"${cfg.max_spread_usd:.2f}")
+        else:
+            blocker = "nggak ada setup scout"
+        log.info("Scan %s C=%.2f - %s (SNR=%s VWAP=%s vwap=%.2f "
+                 "swing %.2f-%.2f ATR=%.2f spread=%.2f)%s",
+                 closed.time.strftime("%H:%M"), closed.close, blocker,
+                 snr, vw, diag["vwap"], diag["swing_lo"],
+                 diag["swing_hi"], diag["atr"], spread_usd, partial)
+
+    def _scan_agent(self, closed: Candle, new_bar_start: datetime,
+                    spread_usd: float) -> None:
+        cfg = self.cfg.strategy
+        diag = agent_diagnostics(self.bars, cfg)
+        sig = evaluate_agent_signal(self.bars, self.last_bid,
+                                    self.last_ask, spread_usd, cfg)
+        w = {1: "BUY", -1: "SELL", 0: "-"}[diag["wyckoff_side"]]
+        if diag["wyckoff_kind"]:
+            w += f"({diag['wyckoff_kind']})"
+        smc = {1: "BUY", -1: "SELL", 0: "-"}[diag["smc_side"]]
+        if sig is not None:
+            log.info("Scan %s C=%.2f - SINYAL scout=%s %s %s "
+                     "W=%s SMC=%s ATR=%.2f R=%.2f spread=%.2f",
+                     closed.time.strftime("%H:%M"), closed.close,
+                     sig.scout, sig.side.upper(), sig.reason, w, smc,
+                     diag["atr"], sig.risk, spread_usd)
+            self._open_signal(sig, new_bar_start)
+            return
+        if diag["history"] < cfg.agent_min_history_bars:
+            blocker = (f"history {diag['history']}/"
+                       f"{cfg.agent_min_history_bars} bar")
+        elif spread_usd > cfg.max_spread_usd:
+            blocker = (f"spread ${spread_usd:.2f} > "
+                       f"${cfg.max_spread_usd:.2f}")
+        else:
+            blocker = "nggak ada setup scout"
+        log.info("Scan %s C=%.2f - %s (W=%s SMC=%s range %.2f-%.2f "
+                 "vol %.2fx ATR=%.2f spread=%.2f)",
+                 closed.time.strftime("%H:%M"), closed.close, blocker,
+                 w, smc, diag["range_lo"], diag["range_hi"],
+                 diag["vol_ratio"], diag["atr"], spread_usd)
+
+    def _log_alignment_scan(self, closed: Candle,
+                            new_bar_start: datetime,
+                            spread_usd: float) -> None:
+        cfg = self.cfg.strategy
+        atr = atr_wilder(self.bars, cfg.atr_period)
+        avg_vol = avg_volume(self.bars, cfg.vol_lookback)
+        if not (cfg.start_hour <= new_bar_start.hour < cfg.end_hour):
+            reason = (f"di luar jam trading "
+                      f"({cfg.start_hour:02d}:00-{cfg.end_hour:02d}:00 "
+                      f"{self.cfg.tz_name})")
+        elif spread_usd > cfg.max_spread_usd:
+            reason = f"spread ${spread_usd:.2f} > ${cfg.max_spread_usd:.2f}"
+        elif (cfg.max_trades_day > 0
+              and self.trades_today >= cfg.max_trades_day):
+            reason = (f"max trade hari ini "
+                      f"({self.trades_today}/{cfg.max_trades_day})")
+        elif (cfg.use_atr_filter and atr is not None
+              and not (cfg.atr_min <= atr <= cfg.atr_max)):
+            reason = (f"ATR {atr:.2f} di luar "
+                      f"{cfg.atr_min:.2f}-{cfg.atr_max:.2f}")
+        elif (avg_vol is not None
+              and closed.volume < cfg.vol_mult * avg_vol):
+            reason = (f"volume kurang ({closed.volume:.0f} < "
+                      f"{cfg.vol_mult}x avg {avg_vol:.0f})")
+        elif len(self.bars) >= 3:
+            c1, c2, c3 = self.bars[-3], self.bars[-2], self.bars[-1]
+            cols = "".join("H" if b.close > b.open else
+                           "M" if b.close < b.open else "D"
+                           for b in (c1, c2, c3))
+            align_b = abs(min(c2.open, c2.close)
+                          - min(c3.open, c3.close))
+            align_s = abs(max(c2.open, c2.close)
+                          - max(c3.open, c3.close))
+            lw2 = min(c2.open, c2.close) - c2.low
+            lw3 = min(c3.open, c3.close) - c3.low
+            uw2 = c2.high - max(c2.open, c2.close)
+            uw3 = c3.high - max(c3.open, c3.close)
+            reason = (f"nggak ada setup alignment (warna {cols}, "
+                      f"sejajar bawah ${align_b:.2f} wick bwh "
+                      f"${lw2:.2f}v${lw3:.2f}, sejajar atas "
+                      f"${align_s:.2f} wick ats ${uw2:.2f}v${uw3:.2f})")
+        else:
+            reason = "history candle kurang"
+        log.info("Scan %s C=%.2f - %s",
+                 closed.time.strftime("%H:%M"), closed.close, reason)
+
+
+    # -- step-lock ----------------------------------------------------------
+    def _maybe_step_lock(self, bid: float, ask: float) -> None:
+        """Tick-level step-lock for agent-managed positions only.
+
+        Trigger price is the exit side (bid for buy, ask for sell).
+        On a new lock tier we try to move the broker SL via the
+        position's sltp order (PATCH /orders/{id}, documented); if
+        that cannot be confirmed the lock is enforced virtually:
+        this same tick handler closes at market when price returns
+        to the locked level. Virtual enforcement depends on the bot
+        being alive and can slip/gap; broker initial SL/TP always
+        remain as the outer protection."""
+        pos = self.position
+        if not pos or not pos.get("agent_managed"):
+            return
+        if not pos.get("step_lock"):
+            return  # EMA+SMC / SNR+VWAP: native TP/SL only, NO step-lock
+        if pos.get("scout") not in ("wyckoff", "smc"):
+            return
+        if pos.get("position_id") == "dry-run":
+            return
+        side = 1 if pos.get("side") == "buy" else -1
+        entry = float(pos.get("open_price") or 0)
+        risk = float(pos.get("risk") or 0)
+        if entry <= 0 or risk <= 0:
+            return
+        exit_price = bid if side == 1 else ask
+        # Virtual exit first: if a previous lock could not be moved
+        # to the broker, enforce it now before considering upgrades.
+        if pos.get("lock_mode") == "virtual" and lock_exit_hit(
+                side, entry, pos.get("locked_offset"), exit_price):
+            log.info("Virtual step-lock exit: %s exit_price=%.2f "
+                     "lock_offset=%s", pos["side"], exit_price,
+                     pos.get("locked_offset"))
+            self._close_position("Step-lock exit (virtual)", kind="lock")
+            return
+        new_offset = step_lock_offset(side, entry, risk, exit_price,
+                                      pos.get("locked_offset"))
+        if new_offset is None or new_offset == pos.get("locked_offset"):
+            return
+        pos["locked_offset"] = new_offset
+        lock_price = round_price(entry + new_offset * side,
+                                 self.point_digits)
+        log.info("Step-lock trigger: scout=%s %s excursion>=%sR, "
+                 "lock offset=%.2f price=%.2f",
+                 pos.get("scout"), pos["side"],
+                 "1.5" if new_offset else "1", new_offset, lock_price)
+        self._save_position_state()
+        if getattr(self, "_lock_thread_running", False):
+            return
+        self._lock_thread_running = True
+        threading.Thread(target=self._apply_lock_to_broker,
+                         args=(pos["position_id"], lock_price,
+                               new_offset),
+                         daemon=True, name="step-lock").start()
+
+    def _apply_lock_to_broker(self, position_id: str, lock_price: float,
+                              locked_offset: float) -> None:
+        confirmed = False
+        try:
+            snap = self.client.get_snapshot()
+            sltp = self._sltp_order_for(snap, position_id)
+            order_id = (str(sltp.get("order_id")) if sltp else
+                        (self.position or {}).get("sltp_order_id"))
+            if not order_id:
+                log.warning("Step-lock: no sltp order found for %s; "
+                            "virtual lock", position_id)
             else:
-                reason = "history candle kurang"
-            log.info("Scan %s C=%.2f - %s",
-                     closed.time.strftime("%H:%M"), closed.close, reason)
+                ack = self.client.modify_order(
+                    order_id,
+                    stop_loss_price=f"{lock_price:.{self.point_digits}f}")
+                op_id = str(ack.get("operation_id", ""))
+                result = self.client.wait_for_operation(op_id, timeout=30)
+                if result.get("status") == "confirmed":
+                    # Verify the broker really moved the SL.
+                    snap2 = self.client.get_snapshot()
+                    sltp2 = self._sltp_order_for(snap2, position_id)
+                    broker_sl = _find_number(
+                        sltp2 or {}, ("stop_loss_price",))
+                    confirmed = (broker_sl is not None and
+                                 abs(broker_sl - lock_price) < 0.01)
+                    log.info("Step-lock modify op=%s confirmed=%s "
+                             "broker_sl=%s target=%.2f",
+                             op_id, confirmed, broker_sl, lock_price)
+                    if sltp2 and self.position:
+                        self.position["sltp_order_id"] = str(
+                            sltp2.get("order_id"))
+                        self.position["tp"] = _find_number(
+                            sltp2, ("take_profit_price",)) or \
+                            self.position.get("tp")
+                else:
+                    log.warning("Step-lock modify not confirmed: %s",
+                                result.get("status"))
+        except Exception as e:
+            log.warning("Step-lock broker modify failed (%s); "
+                        "virtual lock", e)
+        finally:
+            self._lock_thread_running = False
+        pos = self.position
+        if pos and pos.get("position_id") == position_id:
+            pos["lock_mode"] = "broker" if confirmed else "virtual"
+            if confirmed:
+                pos["sl"] = lock_price
+            self._save_position_state()
+            telegram_notify.notify(telegram_notify.format_lock(
+                self.cfg.symbol, pos.get("side"), pos.get("scout"),
+                locked_offset, lock_price, confirmed))
 
     def _maybe_roll_day(self, now_tz: datetime) -> None:
         if self.trades_day != now_tz.date():
@@ -660,8 +1133,10 @@ class Bot:
         sl = round_price(sig.sl, self.point_digits)
         tp = round_price(sig.tp, self.point_digits)
         vol_str = f"{lot:.2f}".rstrip("0").rstrip(".") or "0"
-        log.info("SIGNAL %s entry=%.2f sl=%.2f tp=%.2f risk=%.2f lot=%s",
-                 sig.side, sig.entry_price, sl, tp, sig.risk, vol_str)
+        log.info("SIGNAL scout=%s %s %s entry=%.2f sl=%.2f tp=%.2f "
+                 "R=%.2f lot=%s time_stop=%s",
+                 sig.scout, sig.side, sig.reason, sig.entry_price, sl,
+                 tp, sig.risk, vol_str, sig.time_stop_bars or "none")
         if cfg.dry_run:
             log.info("[DRY RUN] would open %s %s %s SL %s TP %s",
                      sig.side, vol_str, cfg.symbol, sl, tp)
@@ -673,6 +1148,13 @@ class Bot:
                 "open_bar_start": open_bar_start,
                 "open_time": datetime.now(timezone.utc),
                 "tp": tp, "sl": sl,
+                "scout": sig.scout, "reason": sig.reason,
+                "risk": sig.risk, "locked_offset": None,
+                "lock_mode": None, "sltp_order_id": None,
+                "time_stop_bars": sig.time_stop_bars,
+                "step_lock": sig.step_lock,
+                "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
+                                               "vwap", "ema"),
             }
             self.trades_today += 1
             telegram_notify.notify(
@@ -711,31 +1193,55 @@ class Bot:
             # It may still have opened: reconcile immediately.
             self.reconcile_snapshot()
             return
+        found_id, sltp_order = self._find_our_position_and_sltp()
         self.position = {
-            "position_id": self._find_our_position_id() or op_id,
+            "position_id": found_id or op_id,
             "side": sig.side,
             "open_price": sig.entry_price,
             "volume": vol_str,
             "open_bar_start": open_bar_start,
             "open_time": datetime.now(timezone.utc),
             "tp": tp, "sl": sl,
+            "scout": sig.scout, "reason": sig.reason,
+            "risk": sig.risk, "locked_offset": None,
+            "lock_mode": None,
+            "sltp_order_id": (str(sltp_order.get("order_id"))
+                              if sltp_order else None),
+            "time_stop_bars": sig.time_stop_bars,
+            "step_lock": sig.step_lock,
+            "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
+                                           "vwap", "ema"),
         }
         self.trades_today += 1
-        log.info("Position opened: %s", self.position["position_id"])
+        self._save_position_state()
+        log.info("Position opened: %s scout=%s sltp_order=%s",
+                 self.position["position_id"], sig.scout,
+                 self.position["sltp_order_id"])
+        if sig.step_lock and not sltp_order:
+            log.warning("No sltp order in snapshot after open; "
+                        "step-lock will use virtual enforcement")
+        if not sig.step_lock and sig.scout != "alignment" \
+                and not sltp_order:
+            log.warning("No sltp order in snapshot after open; "
+                        "verify broker TP/SL manually")
         telegram_notify.notify(
             telegram_notify.format_entry(sig, lot, cfg.symbol, cfg.interval))
         self._send_entry_chart_async(sig, lot)
 
-    def _find_our_position_id(self) -> str | None:
+    def _find_our_position_and_sltp(self):
         try:
             snap = self.client.get_snapshot()
         except ExnessApiError:
-            return None
+            return None, None
         for pos in self._extract_positions(snap):
             if str(pos.get("instrument")) == self.cfg.symbol and \
                     str(pos.get("state", "open")) == "open":
-                return str(pos.get("position_id"))
-        return None
+                pos_id = str(pos.get("position_id"))
+                return pos_id, self._sltp_order_for(snap, pos_id)
+        return None, None
+
+    def _find_our_position_id(self) -> str | None:
+        return self._find_our_position_and_sltp()[0]
 
     # -- close notification (TP/SL + PnL + chart + PnL card) ---------------
     def _fetch_account_numbers(self) -> dict:
@@ -1054,15 +1560,23 @@ class Bot:
         except Exception as e:
             log.warning("PnL card failed: %s", e)
 
-    def _close_position(self, reason: str) -> None:
+    def _close_position(self, reason: str, kind: str = "time") -> None:
         if self.position is None:
             return
         pos_id = self.position["position_id"]
         closed_pos = dict(self.position)
+        # Time-stop closes happen at a bar close: the caller sets
+        # _exit_bar_override to that closed bar so the NEXT bar's
+        # signal is already allowed (backtest chief semantics).
+        # Intrabar closes (virtual lock) record the forming bar.
+        exit_bar = getattr(self, "_exit_bar_override", None)
+        self._exit_bar_override = None
         if self.cfg.dry_run or pos_id == "dry-run":
             log.info("[DRY RUN] would close position (%s)", reason)
             self.position = None
-            self._notify_close_async(reason, pos_id, kind="time",
+            self._record_exit_bar(exit_bar)
+            self._save_position_state()
+            self._notify_close_async(reason, pos_id, kind=kind,
                                      position=closed_pos)
             return
         try:
@@ -1089,7 +1603,9 @@ class Bot:
                 f"dan coba lagi bar berikutnya", self.cfg.symbol))
             return
         self.position = None
-        self._notify_close_async(reason, pos_id, kind="time",
+        self._record_exit_bar(exit_bar)
+        self._save_position_state()
+        self._notify_close_async(reason, pos_id, kind=kind,
                                  position=closed_pos)
 
     # -- Telegram commands (owner only) ---------------------------------------
@@ -1185,8 +1701,8 @@ class Bot:
         if not pos:
             telegram_notify.notify(
                 "📦 *POSISI*\n━━━━━━━━━━━━━━━\n"
-                "Tidak ada posisi terbuka, bot lagi menunggu setup "
-                "alignment.\n" f"🕐 {telegram_notify._now_wib()}")
+                "Tidak ada posisi terbuka, bot lagi menunggu sinyal "
+                "scout.\n" f"🕐 {telegram_notify._now_wib()}")
             return
         price_now = bid if pos.get("side") == "buy" else ask
         floating = self._estimate_pnl_usc(pos, price_now)
@@ -1201,7 +1717,10 @@ class Bot:
             lot=self._lot_of(pos, self.cfg.strategy.fixed_lot),
             tp=pos.get("tp"), sl=pos.get("sl"), price_now=price_now,
             floating_usc=floating, bars_open=elapsed,
-            time_stop_bars=self.cfg.strategy.time_stop_bars))
+            time_stop_bars=self._position_time_stop_limit(),
+            scout=pos.get("scout"),
+            locked_offset=pos.get("locked_offset"),
+            agent_managed=bool(pos.get("agent_managed", True))))
 
     def _cmd_saldo(self) -> None:
         nums = self._fetch_account_numbers()

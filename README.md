@@ -1,3 +1,17 @@
+# Exness XAU Agent EMA+SMC Bot — Railway (prep copy)
+
+> **Prep copy for the Monday 2026-12-21 switch. Not deployed.**
+> `STRATEGY=ema_smc` (default here) runs the Agent desk: EMA10/20
+> Cross (SL 2.5xATR12, TP 1.5R, no time stop) + SMC CHoCH swing5
+> Pine-faithful (SL 2xATR12, TP 3R, time stop 48 bars), chief
+> 1 position first-signal-wins (EMA wins ties, restart-grid pair
+> order), same-bar re-entry after exit BLOCKED, native broker TP/SL,
+> no step-lock. Revert paths without code change:
+> `STRATEGY=snr_vwap`, `STRATEGY=agent_ws`, `STRATEGY=alignment`.
+> See `PREPARATION_NOTES.md` for the Monday checklist, env vars,
+> verification, and known gaps. The sweep description below is
+> historical (original EA port).
+
 # Exness XAU Sweep Bot — Railway
 
 Python trading bot for the **XAUUSD Round-Number Liquidity Sweep → VWAP

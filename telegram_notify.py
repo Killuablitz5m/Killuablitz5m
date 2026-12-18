@@ -51,12 +51,73 @@ def _now_wib() -> str:
 # -- message formats ----------------------------------------------------------
 
 def format_start(symbol, interval, lot, dry_run, account_id,
-                 tp_flat, sl_flat, max_trades, balance_usc=None) -> str:
+                 tp_flat, sl_flat, max_trades, balance_usc=None,
+                 strategy_name="alignment") -> str:
     mode = "🟡 DRY RUN — no real orders" if dry_run else "🔴 LIVE — REAL ACCOUNT"
     balance_line = ""
     if balance_usc is not None:
         balance_line = (f"💵 Modal: {balance_usc:,.2f} USC "
                         f"(≈ ${balance_usc / 100:,.2f})\n")
+    if strategy_name == "ema_smc":
+        return (
+            "🥇 *XAU AGENT EMA+SMC — EXNESS* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🤖 Bot online & siap tempur\n"
+            f"{mode}\n\n"
+            f"📊 Pair: {symbol}\n"
+            f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+            "⚙️ Strategi: Agent EMA10/20 Cross + SMC CHoCH swing5, "
+            "1 posisi, sinyal pertama menang (tie EMA)\n"
+            f"📦 Lot: {lot} (fixed)\n"
+            f"🏦 Akun: {account_id} (Exness platform)\n"
+            f"{balance_line}"
+            "🎯 EMA: TP 1.5R / SL 2.5xATR12 / tanpa time stop\n"
+            "🎯 SMC: TP 3R / SL 2xATR12 / time stop 48 bar\n"
+            "🔒 Tanpa step-lock — TP/SL native broker\n\n"
+            "👀 Menunggu sinyal scout…\n"
+            "⌨️ Command: /status /posisi /saldo /pnl /kalender /chart /wallpaper\n"
+            f"🕐 {_now_wib()}"
+        )
+    if strategy_name == "snr_vwap":
+        return (
+            "🥇 *XAU AGENT SNR+VWAP — EXNESS* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🤖 Bot online & siap tempur\n"
+            f"{mode}\n\n"
+            f"📊 Pair: {symbol}\n"
+            f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+            "⚙️ Strategi: Agent SNR Breakout swing8 + VWAP Reclaim "
+            "harian WIB, 1 posisi, sinyal pertama menang\n"
+            f"📦 Lot: {lot} (fixed)\n"
+            f"🏦 Akun: {account_id} (Exness platform)\n"
+            f"{balance_line}"
+            "🎯 SNR: TP 1.5R / SL 1.5xATR / time stop 48 bar\n"
+            "🎯 VWAP: TP 3R / SL 2xATR / tanpa time stop\n"
+            "🔒 Tanpa step-lock — TP/SL native broker\n\n"
+            "👀 Menunggu sinyal scout…\n"
+            "⌨️ Command: /status /posisi /saldo /pnl /kalender /chart /wallpaper\n"
+            f"🕐 {_now_wib()}"
+        )
+    if strategy_name == "agent_ws":
+        return (
+            "🥇 *XAU AGENT W+S — EXNESS* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🤖 Bot online & siap tempur\n"
+            f"{mode}\n\n"
+            f"📊 Pair: {symbol}\n"
+            f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+            "⚙️ Strategi: Agent Wyckoff Spring/SOS + SMC CHoCH, "
+            "1 posisi, sinyal pertama menang\n"
+            f"📦 Lot: {lot} (fixed)\n"
+            f"🏦 Akun: {account_id} (Exness platform)\n"
+            f"{balance_line}"
+            "🎯 TP: 2R  |  🛑 SL: 2xATR (1R)\n"
+            "🔒 Step-lock: +1R kunci breakeven, +1,5R kunci +0,5R\n"
+            "⏳ Time stop: SMC 48 bar, Wyckoff tanpa time stop\n\n"
+            "👀 Menunggu sinyal scout…\n"
+            "⌨️ Command: /status /posisi /saldo /pnl /kalender /chart /wallpaper\n"
+            f"🕐 {_now_wib()}"
+        )
     return (
         "🥇 *XAU ALIGNMENT — EXNESS* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
@@ -77,7 +138,81 @@ def format_start(symbol, interval, lot, dry_run, account_id,
     )
 
 
+def _format_agent_entry(sig, lot, symbol, interval) -> str:
+    is_buy = sig.side == "buy"
+    emoji = "🟢" if is_buy else "🔴"
+    side = "BUY 📈" if is_buy else "SELL 📉"
+    scout = {"wyckoff": "Wyckoff", "smc": "SMC CHoCH",
+             "snr": "SNR Breakout", "vwap": "VWAP Reclaim",
+             "ema": "EMA10/20 Cross"}.get(
+                 sig.scout, sig.scout)
+    tp_dist = abs(sig.tp - sig.entry_price)
+    ts = (f"{sig.time_stop_bars} bar" if sig.time_stop_bars
+          else "tanpa time stop")
+    title = ("XAU AGENT EMA+SMC" if sig.scout == "ema"
+             or (sig.scout == "smc" and not getattr(sig, "step_lock", False))
+             else "XAU AGENT SNR+VWAP" if sig.scout in ("snr", "vwap")
+             else "XAU AGENT W+S")
+    rr = tp_dist / sig.risk if sig.risk else 0
+    lock_line = ("🔒 Step-lock: +1R → breakeven, +1,5R → kunci +0,5R\n"
+                 if getattr(sig, "step_lock", False) else "")
+    return (
+        f"🥇 *{title} — ENTRY* 🥇\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"{emoji} *{side}  {symbol}*\n"
+        f"🕵️ Scout: {scout} ({sig.reason})\n"
+        f"⏱️ TF: {interval}m  |  🕐 {_now_wib()}\n\n"
+        "💰 *ENTRY*\n"
+        f"• Harga: ${sig.entry_price:,.2f}\n"
+        f"• ATR({getattr(sig, 'atr_period', 14)}): ${sig.atr:.2f}  |  R = ${sig.risk:.2f} "
+        f"(≈ {sig.risk * lot * 100:,.0f} USC)\n\n"
+        f"🎯 *TP — {rr:.1f}R*\n"
+        f"• Harga: ${sig.tp:,.2f}  (jarak ${tp_dist:.2f})\n"
+        f"• Estimasi profit: ~${tp_dist * lot:,.2f}\n\n"
+        "🛑 *STOP LOSS*\n"
+        f"• Harga: ${sig.sl:,.2f}  (jarak ${sig.risk:.2f})\n"
+        f"• Estimasi loss: ~${sig.risk * lot:,.2f}\n\n"
+        f"{lock_line}"
+        f"⏳ Time stop: {ts}\n"
+        f"📦 Lot: {lot}  |  Risk : Reward = 1 : {rr:.2f}\n\n"
+        "⚠️ Awasi trade ini, jangan ditinggal."
+    )
+
+
+def format_lock(symbol, side, scout, locked_offset, lock_price,
+                broker_confirmed) -> str:
+    label = ("breakeven" if locked_offset == 0
+             else f"+{locked_offset:.2f} terkunci")
+    how = ("SL broker digeser" if broker_confirmed
+           else "SL broker gagal digeser, bot jaga virtual")
+    return (
+        "🔒 *STEP-LOCK AKTIF* 🔒\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📊 {symbol} {(side or '').upper()}  |  Scout: {scout}\n"
+        f"• Lock: {label} di ${lock_price:,.2f}\n"
+        f"• {how}\n"
+        f"🕐 {_now_wib()}"
+    )
+
+
+def format_adopted_unknown(symbol, side, entry, sl, tp) -> str:
+    return (
+        "⚠️ *POSISI ADOPSI — TIDAK DIKENAL* ⚠️\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📊 {symbol} {(side or '').upper()} @ ${float(entry or 0):,.2f}\n"
+        "Posisi ini bukan dibuka bot agent (atau state-nya hilang), "
+        "jadi step-lock & time stop TIDAK dijalankan. "
+        "TP/SL broker dibiarkan apa adanya.\n"
+        + (f"🎯 TP broker: ${float(tp):,.2f}\n" if tp else "")
+        + (f"🛑 SL broker: ${float(sl):,.2f}\n" if sl else "")
+        + f"🕐 {_now_wib()}"
+    )
+
+
 def format_entry(sig, lot, symbol, interval) -> str:
+    if getattr(sig, "scout", "alignment") in ("wyckoff", "smc", "snr",
+                                              "vwap", "ema"):
+        return _format_agent_entry(sig, lot, symbol, interval)
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
     side = "BUY 📈" if is_buy else "SELL 📉"
@@ -117,6 +252,7 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
         "tp": "🎯 *KENA TP* 🎯",
         "sl": "🛑 *KENA SL* 🛑",
         "time": "⏳ *TIME STOP* ⏳",
+        "lock": "🔒 *STEP-LOCK EXIT* 🔒",
     }
     title = titles.get(kind, "🥇 *XAU ALIGNMENT — POSISI DITUTUP* 🥇")
     lines = [title, "━━━━━━━━━━━━━━━",
@@ -179,7 +315,9 @@ def format_status(*, symbol, interval, lot, dry_run, bid, ask,
 
 
 def format_position(*, symbol, side, entry, lot, tp, sl, price_now,
-                    floating_usc, bars_open, time_stop_bars) -> str:
+                    floating_usc, bars_open, time_stop_bars,
+                    scout=None, locked_offset=None,
+                    agent_managed=True) -> str:
     emoji = "🟢" if side == "buy" else "🔴"
     float_line = (f"• Floating PnL: {floating_usc:+,.2f} USC "
                   f"(≈ ${floating_usc / 100:+,.2f})\n"
@@ -193,6 +331,12 @@ def format_position(*, symbol, side, entry, lot, tp, sl, price_now,
         + float_line
         + (f"🎯 TP: ${float(tp):,.2f}\n" if tp else "")
         + (f"🛑 SL: ${float(sl):,.2f}\n" if sl else "")
+        + (f"🕵️ Scout: {scout}\n" if scout else "")
+        + ("⚠️ Posisi adopsi tidak dikenal — step-lock/time stop off\n"
+           if not agent_managed else "")
+        + (f"🔒 Lock aktif: "
+           f"{'breakeven' if locked_offset == 0 else f'+${locked_offset:.2f}'}\n"
+           if locked_offset is not None else "")
         + (f"⏳ Bar ke-{bars_open} (time stop {time_stop_bars} bar)\n"
            if time_stop_bars else f"⏳ Bar ke-{bars_open}\n")
         + f"🕐 {_now_wib()}"

@@ -31,6 +31,7 @@ Endpoints used (all verified against the API reference):
 * GET  /v1/trading/accounts/{id}/operations/{operation_id}
 * GET  /v1/history/accounts/{id}/deals
 * POST /v1/trading/accounts/{id}/positions
+* PATCH /v1/trading/accounts/{id}/orders/{order_id}   (modify order)
 * DELETE /v1/trading/accounts/{id}/positions/{position_id}
 * WS   /v1/server-events/accounts/{id}/ws/ticks
 * WS   /v1/server-events/accounts/{id}/ws/events
@@ -371,6 +372,45 @@ class ExnessClient:
             body=body,
             idempotency_key=idempotency_key
             or new_idempotency_key("open-position"))
+
+    def modify_order(self, order_id: str,
+                     stop_loss_price: str | None = None,
+                     take_profit_price: str | None = None,
+                     price: str | None = None,
+                     comment: str | None = None,
+                     idempotency_key: str | None = None) -> dict:
+        """PATCH /orders/{order_id} (operationId modifyOrder).
+
+        Documented in the official Exness API developer portal
+        (ModifyOrderRequest: price / stop_loss_price /
+        take_profit_price, at least one required). There is NO
+        documented PATCH for a position itself: an open position's
+        SL/TP live on a separate active order of type "sltp" linked
+        by position_id in the snapshot's orders list, and this is
+        the documented way to move its levels. Returns the 202 ACK;
+        confirm via wait_for_operation. Live behaviour on an sltp
+        order has not been observed yet — callers must verify via
+        snapshot and fall back if it does not take.
+        """
+        body: dict = {}
+        if price is not None:
+            body["price"] = price
+        if stop_loss_price is not None:
+            body["stop_loss_price"] = stop_loss_price
+        if take_profit_price is not None:
+            body["take_profit_price"] = take_profit_price
+        if comment is not None:
+            body["comment"] = comment
+        if not body:
+            raise ValueError(
+                "modify_order needs price, stop_loss_price or "
+                "take_profit_price")
+        return self._request(
+            "PATCH",
+            f"/v1/trading/accounts/{self.account_id}/orders/{order_id}",
+            body=body,
+            idempotency_key=idempotency_key
+            or new_idempotency_key("modify-order"))
 
     def close_position(self, position_id: str, volume: str | None = None,
                        idempotency_key: str | None = None) -> dict:
