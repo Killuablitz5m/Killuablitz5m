@@ -645,11 +645,21 @@ class ExnessDataCache:
                     client, start_dt, end_dt, deal_type="close"
                 )
                 errors.extend(close_errs)
-                open_start = start_dt - timedelta(days=open_lookback_days)
-                open_deals, open_errs, open_ok = _fetch_deals_chunked(
-                    client, open_start, end_dt, deal_type="open"
+                # Exness rejects open-deal windows older than ~30 days
+                # with 3004; clamp instead of banner-spamming. Open deals
+                # only enrich pairing, close-deal performance is unaffected.
+                open_start = max(
+                    start_dt - timedelta(days=open_lookback_days),
+                    end_dt - timedelta(days=30),
                 )
-                errors.extend(open_errs)
+                if open_start < end_dt:
+                    open_deals, open_errs, open_ok = _fetch_deals_chunked(
+                        client, open_start, end_dt, deal_type="open"
+                    )
+                    if open_errs:
+                        log.warning("Open-deal pairing history partial: %s", "; ".join(open_errs))
+                else:
+                    open_ok = True
             else:
                 close_ok = True
                 open_ok = True
