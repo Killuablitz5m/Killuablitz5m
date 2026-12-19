@@ -308,18 +308,24 @@ class DashboardTests(unittest.TestCase):
         bot_obj = _make_bot(FakeExnessClient())
         srv, base = self._start_server(bot_obj, signing_key=key)
         try:
-            # Unauthenticated / shows locked page; /api/dashboard returns 401; /healthz public
+            # Public branding mode: unauthenticated / and API are readable,
+            # but the account ID must never appear anywhere.
             st, hdrs, body = _http(f"{base}/")
             self.assertEqual(st, 200)
-            self.assertIn("Dashboard Terkunci", body.decode("utf-8"))
-            self.assertIn("/dashboard", body.decode("utf-8"))
+            self.assertIn("KILLUA BLITZ", body.decode("utf-8"))
+            self.assertNotIn("ID Akun", body.decode("utf-8"))
+            self.assertNotIn(FULL_ACCOUNT_ID, body.decode("utf-8"))
+            self.assertNotIn("****4321", body.decode("utf-8"))
             self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
             self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
 
             st, hdrs, body = _http(f"{base}/api/dashboard")
-            self.assertEqual(st, 401)
+            self.assertEqual(st, 200)
             self.assertIn("no-store", hdrs.get("Cache-Control", ""))
-            self.assertEqual(json.loads(body)["error"], "unauthorized")
+            public_payload = json.loads(body)
+            self.assertNotIn("masked_id", public_payload["account"])
+            self.assertNotIn(FULL_ACCOUNT_ID, body.decode("utf-8"))
+            self.assertNotIn("****4321", body.decode("utf-8"))
 
             st, _, body = _http(f"{base}/healthz")
             self.assertEqual(st, 200)
@@ -366,7 +372,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertIn("no-store", hdrs.get("Cache-Control", ""))
             payload = json.loads(body)
-            self.assertEqual(payload["account"]["masked_id"], "****4321")
+            self.assertNotIn("masked_id", payload["account"])
             raw_json = body.decode("utf-8")
             for secret in (FULL_ACCOUNT_ID, SECRET_API_KEY, SECRET_PRIV_KEY, SECRET_TG_TOKEN, SECRET_DASH_KEY):
                 self.assertNotIn(secret, raw_json)
@@ -704,11 +710,21 @@ class DashboardTests(unittest.TestCase):
             st, _, _ = _http(f"{base}/auth/login?token={other_magic}")
             self.assertEqual(st, 401)
             other_session = dashboard.sign_token(key, "session", 3600, account_id="111122223333")
-            st, _, _ = _http(
-                f"{base}/api/dashboard",
-                headers={"Cookie": f"{dashboard.COOKIE_NAME}={other_session}"},
-            )
-            self.assertEqual(st, 401)
+            old_public = os.environ.get("DASHBOARD_PUBLIC")
+            os.environ["DASHBOARD_PUBLIC"] = "false"
+            try:
+                st, _, _ = _http(
+                    f"{base}/api/dashboard",
+                    headers={"Cookie": f"{dashboard.COOKIE_NAME}={other_session}"},
+                )
+                self.assertEqual(st, 401)
+                st, _, body = _http(f"{base}/")
+                self.assertIn("Dashboard Terkunci", body.decode("utf-8"))
+            finally:
+                if old_public is None:
+                    os.environ.pop("DASHBOARD_PUBLIC", None)
+                else:
+                    os.environ["DASHBOARD_PUBLIC"] = old_public
         finally:
             dashboard.stop_dashboard_server(srv)
 
@@ -789,11 +805,12 @@ class DashboardTests(unittest.TestCase):
             b._handle_telegram_update({"message": {"chat": {"id": 888}, "text": "/dashboard"}})
             self.assertEqual(sent, [])
 
-            # Owner receives 10-min magic link
+            # Owner receives public branding link
             b._handle_telegram_update({"message": {"chat": {"id": 777}, "text": "/dashboard"}})
             self.assertEqual(len(sent), 1)
-            self.assertIn("https://bot-demo.up.railway.app/auth/login?token=", sent[0])
-            self.assertIn("10 menit", sent[0])
+            self.assertIn("https://bot-demo.up.railway.app", sent[0])
+            self.assertIn("DASHBOARD PUBLIC", sent[0])
+            self.assertIn("boleh dibagikan", sent[0])
             self.assertNotIn(FULL_ACCOUNT_ID, sent[0])
             self.assertNotIn(SECRET_TG_TOKEN, sent[0])
         finally:

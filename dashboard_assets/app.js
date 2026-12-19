@@ -172,7 +172,7 @@
     mktChip.className = `chip ${fm.cls}`;
     mktChip.textContent = fm.txt;
 
-    $("chip-account").textContent = `Akun: ${acct.masked_id || "—"} • ${acct.account_type || "Standard Cent"}`;
+    $("chip-account").textContent = `Exness • ${acct.account_type || "Standard Cent"}`;
     $("last-updated").textContent = `Diperbarui: ${d.generated_at_wib || "—"}`;
 
     // Hero KPI Cards
@@ -234,7 +234,7 @@
 
     $("acct-type-sub").textContent = `${acct.account_type || "Standard Cent"} (${acct.currency || "USC"})`;
     $("acct-status-chip").textContent = acct.status ? `Status: ${acct.status}` : "Status: —";
-    $("acct-id").textContent = acct.masked_id || "—";
+    $("acct-id").textContent = "Exness";
     $("acct-currency").textContent = acct.currency || "—";
     $("acct-leverage").textContent = acct.leverage || "—";
     $("acct-used-margin").textContent = acct.used_margin !== null && acct.used_margin !== undefined

@@ -1,6 +1,7 @@
 """Read-only web dashboard for the Exness XAUUSD trading bot.
 
-Stdlib-only HTTP server, Telegram magic-link HMAC auth, Exness read cache,
+Stdlib-only HTTP server, public read-only branding dashboard (account ID
+never exposed), optional Telegram magic-link auth, Exness read cache,
 defensive parsing, Indonesian analytics, and local preview mode.
 """
 from __future__ import annotations
@@ -90,12 +91,27 @@ SCOUT_KEYWORDS = (
 # ---------------------------------------------------------------------------
 
 def mask_account_id(account_id: Any) -> str:
+    """Legacy helper kept for tests; account IDs are never shown publicly."""
     s = str(account_id or "").strip()
     if not s:
         return "—"
     if len(s) <= 4:
         return "****"
     return f"****{s[-4:]}"
+
+
+def account_fingerprint(account_id: Any) -> str:
+    """Non-reversible account binding for auth tokens (no ID digits)."""
+    s = str(account_id or "").strip()
+    if not s:
+        return ""
+    return hashlib.sha256(f"kb-dash-account-v1:{s}".encode("utf-8")).hexdigest()[:24]
+
+
+def dashboard_public_enabled() -> bool:
+    """Public branding mode; set DASHBOARD_PUBLIC=false to lock it again."""
+    return os.getenv("DASHBOARD_PUBLIC", "true").strip().lower() not in (
+        "0", "false", "no", "off")
 
 
 def _parse_ts(value: Any) -> datetime | None:
@@ -285,7 +301,7 @@ def sign_token(
         "iat": issued,
         "exp": issued + int(ttl_seconds),
         "n": secrets.token_hex(6),
-        "a": mask_account_id(account_id),
+        "a": account_fingerprint(account_id),
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     body = _b32_encode(raw)
@@ -825,7 +841,6 @@ def parse_account_info(
     usd_divisor = 100.0 if currency.upper() == "USC" else 1.0
 
     return {
-        "masked_id": mask_account_id(account_id),
         "account_type": "Standard Cent" if currency.upper() == "USC" else "Exness Platform",
         "currency": currency.upper(),
         "usd_divisor": usd_divisor,
@@ -2090,24 +2105,24 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             dash_secret = getattr(bot_obj.cfg, "dashboard_secret", None) or None
         return derive_signing_key(dashboard_secret=dash_secret, account_id=acct_id)
 
-    def _expected_masked_account(self) -> str | None:
+    def _expected_account_fingerprint(self) -> str | None:
         srv: DashboardServer = self.server  # type: ignore[assignment]
         bot_obj = srv.bot_obj
         if bot_obj is not None and hasattr(bot_obj, "cfg"):
             acct_id = getattr(bot_obj.cfg, "account_id", "") or ""
             if acct_id:
-                return mask_account_id(acct_id)
+                return account_fingerprint(acct_id)
         return None
 
     def _token_account_matches(self, payload: dict[str, Any] | None) -> bool:
         if not payload:
             return False
-        expected = self._expected_masked_account()
+        expected = self._expected_account_fingerprint()
         return expected is None or payload.get("a") == expected
 
     def _is_authenticated(self) -> bool:
         srv: DashboardServer = self.server  # type: ignore[assignment]
-        if srv.preview:
+        if srv.preview or dashboard_public_enabled():
             return True
         cookie_hdr = self.headers.get("Cookie")
         if not cookie_hdr:

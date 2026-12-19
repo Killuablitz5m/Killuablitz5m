@@ -1986,6 +1986,15 @@ class Bot:
                 "Aktifkan Public Networking di Railway (target port 8080 / "
                 "$PORT) atau set `DASHBOARD_PUBLIC_URL`.")
             return
+        public_url = dashboard.resolve_public_base_url(
+            public_url=getattr(self.cfg, "dashboard_public_url", None) or None)
+        if dashboard.dashboard_public_enabled() and public_url:
+            telegram_notify.notify(
+                "⚡ *KILLUA BLITZ — DASHBOARD PUBLIC*\n━━━━━━━━━━━━━━━\n"
+                "Dashboard branding (hanya-baca / read-only, ID akun tidak ditampilkan):\n"
+                f"{public_url}\n\n"
+                "🌐 Link ini boleh dibagikan buat branding.")
+            return
         telegram_notify.notify(
             "⚡ *KILLUA BLITZ — LINK LOGIN DASHBOARD*\n━━━━━━━━━━━━━━━\n"
             "Link ini berlaku *10 menit* (hanya-baca / read-only):\n"

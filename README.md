@@ -119,6 +119,7 @@ parameters, same filters, same exits.
 | `MAX_TRADES_DAY` | `4` | Max trades per day |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Optional; silent when empty |
 | `DASHBOARD_ENABLED` | `true` | Run read-only web dashboard inside bot process |
+| `DASHBOARD_PUBLIC` | `true` | Public branding dashboard; set `false` to require Telegram magic-link login |
 | `PORT` | `8080` | Dashboard HTTP listen port (`0.0.0.0:$PORT`, auto-set by Railway) |
 | `DASHBOARD_PUBLIC_URL` | — | Optional override for `/dashboard` magic-link base URL (falls back to `https://$RAILWAY_PUBLIC_DOMAIN`) |
 | `DASHBOARD_SECRET` | — | Optional HMAC signing secret (falls back to HMAC derived from `TELEGRAM_BOT_TOKEN` + `EXNESS_ACCOUNT_ID`) |
@@ -187,7 +188,7 @@ always KENA TP / KENA SL / TIME STOP, with PnL + remaining balance).
 Owner-only commands in the same chat: `/status`, `/posisi`, `/saldo`,
 `/pnl` (today WIB + card), `/kalender` (monthly profit calendar;
 `/kalender lalu` for last month, `/kalender 2026-11` for a specific
-month), `/chart`, `/dashboard` (signed 10-minute web dashboard login link),
+month), `/chart`, `/dashboard` (public web dashboard link),
 `/help`. Commands are read-only; they cannot open or close trades.
 
 ## Read-Only Web Dashboard (KILLUA BLITZ)
@@ -198,9 +199,10 @@ startup or runtime dashboard error logs a warning and never blocks or crashes
 trading.
 
 * **Access & Security:**
-  * Unauthenticated `GET /` shows a locked screen; `GET /api/dashboard` returns
-    `401` JSON (`Cache-Control: no-store`). Only `GET` and `HEAD` are allowed;
-    `POST`/`PUT`/`PATCH`/`DELETE` return `405 Method Not Allowed`.
+  * Public branding mode is on by default (`DASHBOARD_PUBLIC=true`): anyone
+    can read `GET /` and `GET /api/dashboard` (`Cache-Control: no-store`).
+    Set `DASHBOARD_PUBLIC=false` to restore the locked screen + `401` API.
+    Only `GET` and `HEAD` are allowed; write methods return `405`.
   * `/healthz` is public and returns `{"ok": true, "status": "ok"}` with no
     account or trading data.
   * Owner-only `/dashboard` command in Telegram sends a signed, 10-minute
@@ -210,7 +212,7 @@ trading.
     key from `TELEGRAM_BOT_TOKEN` + `EXNESS_ACCOUNT_ID` (never exposed).
   * Valid login sets an `HttpOnly`, `SameSite=Lax` signed cookie (`Secure` on
     HTTPS / Railway) valid for 30 days and redirects to `/`.
-  * Account IDs are masked to the last 4 digits (`****1234`) in UI and API.
+  * Account IDs are never shown in UI, API, or auth-token payloads.
 * **Railway Public Networking:**
   * In Railway service settings → **Networking → Public Networking**, generate
     a domain targeting port `8080` (or `$PORT`). Railway automatically sets
