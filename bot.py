@@ -2033,8 +2033,31 @@ class Bot:
         except Exception as e:
             log.warning("Wallpaper preview failed: %s", e)
 
+    def _start_dashboard(self) -> None:
+        """Start dashboard once, before market-open waits in startup().
+
+        Weekend/daily-break redeploys can sit in startup() for hours while
+        XAUUSD is trading_disabled; the read-only dashboard and Telegram
+        /dashboard link must still work then. Fail-safe: never block trading.
+        """
+        if getattr(self, "_dashboard_server", None) is not None:
+            return
+        if not getattr(self.cfg, "dashboard_enabled", True):
+            return
+        try:
+            import dashboard
+            self._dashboard_server, _ = dashboard.start_dashboard_thread(
+                self, port=getattr(self.cfg, "dashboard_port", None))
+        except Exception as e:
+            log.warning("Dashboard startup skipped: %s", e)
+
     # -- main loop ---------------------------------------------------------------
     def run(self) -> None:
+        # Dashboard + Telegram commands first: startup() may wait for the
+        # market to reopen (weekend/daily break) before returning.
+        self._start_dashboard()
+        threading.Thread(target=self._telegram_loop, daemon=True,
+                         name="telegram-commands").start()
         self.startup()
         ticks_ws = ExnessWS(
             self.client,
@@ -2048,15 +2071,7 @@ class Bot:
             self.on_event, name="events")
         ticks_ws.start()
         events_ws.start()
-        threading.Thread(target=self._telegram_loop, daemon=True,
-                         name="telegram-commands").start()
-        if getattr(self.cfg, "dashboard_enabled", True):
-            try:
-                import dashboard
-                self._dashboard_server, _ = dashboard.start_dashboard_thread(
-                    self, port=getattr(self.cfg, "dashboard_port", None))
-            except Exception as e:
-                log.warning("Dashboard startup skipped: %s", e)
+        self._start_dashboard()
         log.info("WebSocket threads started; entering main loop")
         try:
             while not self._stop.is_set():
