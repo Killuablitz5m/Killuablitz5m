@@ -2269,9 +2269,16 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path in ("/assets/styles.css", "/assets/app.js"):
+        if path in (
+            "/assets/styles.css",
+            "/assets/app.js",
+            "/assets/motion.js",
+            "/assets/vendor/gsap.min.js",
+            "/assets/vendor/ScrollTrigger.min.js",
+            "/assets/vendor/lenis.min.js",
+        ):
             fname = path.rsplit("/", 1)[-1]
-            asset_path = DASHBOARD_ASSETS_DIR / fname
+            asset_path = DASHBOARD_ASSETS_DIR / path.removeprefix("/assets/")
             if not asset_path.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"}, head_only=head_only)
                 return
@@ -2281,7 +2288,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 ctype,
                 _read_asset(asset_path),
                 head_only=head_only,
-                headers={"Cache-Control": "no-cache"},
+                headers={"Cache-Control": "public, max-age=3600" if "/vendor/" in path else "no-cache"},
             )
             return
 

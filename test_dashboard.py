@@ -667,6 +667,11 @@ class DashboardTests(unittest.TestCase):
             self.assertNotIn("https://", js_txt)
             self.assertNotIn("http://", js_txt)
 
+            for asset in ("motion.js", "vendor/gsap.min.js", "vendor/ScrollTrigger.min.js", "vendor/lenis.min.js"):
+                st, hdrs, body = _http(f"{base}/assets/{asset}")
+                self.assertEqual(st, 200, asset)
+                self.assertGreater(len(body), 1000, asset)
+
             st, hdrs, img = _http(f"{base}/assets/killua-dashboard.jpg")
             self.assertEqual(st, 200)
             self.assertEqual(hdrs.get("Content-Type"), "image/jpeg")
