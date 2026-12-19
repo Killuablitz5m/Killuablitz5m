@@ -102,6 +102,19 @@ class StrategyConfig:
     ema_smc_time_stop_bars: int = 48
     ema_smc_tp_offset_usd: float = 0.50  # TP moved $0.50 closer (=5 USC lot 0.10, user 2026-12-19)
     ema_smc_min_history_bars: int = 261  # backtest signals start bar 260
+    # --- Fractal Drift scout3 gacor stabil (REBUILD, user 2026-12-19) ---
+    fractal_length: int = 30
+    fractal_dim_smooth: int = 5
+    fractal_drift_lb: int = 5
+    fractal_disp_w: float = 0.5
+    fractal_press_smooth: int = 10
+    fractal_base_thr: float = 0.4
+    fractal_protection: float = 0.5
+    fractal_impulse_atr: float = 1.25
+    fractal_atr_period: int = 14  # drift/disp normalisation (rebuild)
+    fractal_sl_atr_mult: float = 2.0   # Fractal SL = 2 x ATR12 (= 1R)
+    fractal_tp_rr: float = 2.0         # Fractal TP = 2R - $0.50 offset
+    fractal_time_stop_bars: int = 48
 
 
 @dataclass
@@ -739,6 +752,172 @@ def evaluate_ema_smc_signal(
         risk = cfg.ema_smc_sl_atr_mult * atr
         tp_dist = max(cfg.ema_smc_tp_rr * risk - cfg.ema_smc_tp_offset_usd, 0.01)
         ts = cfg.ema_smc_time_stop_bars
+    entry = ask if side == 1 else bid
+    return Signal(
+        side="buy" if side == 1 else "sell",
+        entry_price=entry,
+        sl=entry - risk * side,
+        tp=entry + tp_dist * side,
+        risk=risk, level=level, sweep_depth=0.0,
+        vwap=0.0, atr=atr, scout=scout, reason=reason,
+        time_stop_bars=ts, atr_period=cfg.ema_smc_atr_period,
+        tp_offset_usd=cfg.ema_smc_tp_offset_usd)
+
+
+# ---------------------------------------------------------------------------
+# Fractal Drift Continuity Trend scout (REBUILD from public description;
+# SchizoQuant source protected/not exposed) — gacor stabil 2026-12-19
+# Mirror of backtest/fractal_drift_ema_smc_2026-12-19.py exactly.
+# ---------------------------------------------------------------------------
+
+def atr_series(bars: list[Candle], period: int = 14) -> list[float]:
+    """Wilder ATR per bar, restart-grid seeding: out[period] = mean of
+    TR[1..period], 0 before that."""
+    n = len(bars)
+    out = [0.0] * n
+    if n <= period:
+        return out
+    tr = [0.0] * n
+    for i in range(1, n):
+        tr[i] = _true_range(bars[i], bars[i - 1].close)
+    s = sum(tr[1:period + 1]) / period
+    out[period] = s
+    for i in range(period + 1, n):
+        s = (s * (period - 1) + tr[i]) / period
+        out[i] = s
+    return out
+
+
+def fractal_drift_series(bars: list[Candle], cfg: StrategyConfig) -> dict:
+    """Dimension/trendline/pressure/regime/flip-side per bar (rebuild).
+
+    D = log2((r1+r2)/full)+1 clamped 1..2 (halves vs full range),
+    seeded 1.5 before length; Ds = EMA(D, dim_smooth) seeded first;
+    trendline alpha = clamp(exp(-4.6*(Ds-1)), .01, 1) seeded close[0];
+    pressure = EMA(drift + disp_w*cap(disp,+-2), press_smooth),
+    drift/disp ATR14-normalised; regime flips when pressure crosses
+    adaptive thr = base*(1+protection*(Ds-1)) with price on the right
+    side of trendline, or impulse close beyond trendline +-impulse*ATR
+    breaking prev high/low. Initial regime from pressure sign, no flip."""
+    n = len(bars)
+    length, half = cfg.fractal_length, cfg.fractal_length // 2
+    dim = [1.5] * n
+    for i in range(length - 1, n):
+        full = (max(b.high for b in bars[i - length + 1:i + 1])
+                - min(b.low for b in bars[i - length + 1:i + 1]))
+        r2 = (max(b.high for b in bars[i - half + 1:i + 1])
+              - min(b.low for b in bars[i - half + 1:i + 1]))
+        r1 = (max(b.high for b in bars[i - 2 * half + 1:i - half + 1])
+              - min(b.low for b in bars[i - 2 * half + 1:i - half + 1]))
+        if full > 0 and r1 + r2 > 0:
+            dim[i] = min(2.0, max(1.0, math.log((r1 + r2) / full)
+                                  / math.log(2) + 1))
+    ds = ema_series(dim, cfg.fractal_dim_smooth) if n else []
+    tl = [bars[0].close] * n if n else []
+    for i in range(1, n):
+        alpha = min(1.0, max(0.01, math.exp(-4.6 * (ds[i] - 1))))
+        tl[i] = alpha * bars[i].close + (1 - alpha) * tl[i - 1]
+    atr = atr_series(bars, cfg.fractal_atr_period)
+    raw = [0.0] * n
+    for i in range(n):
+        if i >= cfg.fractal_drift_lb and atr[i] > 0:
+            drift = (tl[i] - tl[i - cfg.fractal_drift_lb]) / atr[i]
+            disp = max(-2.0, min(2.0, (bars[i].close - tl[i]) / atr[i]))
+            raw[i] = drift + cfg.fractal_disp_w * disp
+    press = ema_series(raw, cfg.fractal_press_smooth) if n else []
+    regime = [0] * n
+    flips = [0] * n
+    state = 0
+    for i in range(n):
+        thr = cfg.fractal_base_thr * (1 + cfg.fractal_protection
+                                      * max(0.0, ds[i] - 1))
+        c = bars[i].close
+        if state == 0:
+            state = 1 if press[i] >= 0 else -1
+        elif state == -1:
+            if (press[i] > thr and c > tl[i]) or (
+                    cfg.fractal_impulse_atr < 9 and atr[i] > 0
+                    and c > tl[i] + cfg.fractal_impulse_atr * atr[i]
+                    and i > 0 and c > bars[i - 1].high):
+                state = 1
+                flips[i] = 1
+        elif state == 1:
+            if (press[i] < -thr and c < tl[i]) or (
+                    cfg.fractal_impulse_atr < 9 and atr[i] > 0
+                    and c < tl[i] - cfg.fractal_impulse_atr * atr[i]
+                    and i > 0 and c < bars[i - 1].low):
+                state = -1
+                flips[i] = -1
+        regime[i] = state
+    return {"dim": ds, "trendline": tl, "pressure": press,
+            "regime": regime, "flips": flips, "atr14": atr}
+
+
+def fractal_signal(bars: list[Candle], cfg: StrategyConfig):
+    """(flip_side, regime, pressure, thr, dim, trendline) last bar."""
+    if not bars:
+        return 0, 0, 0.0, 0.0, 0.0, 0.0
+    f = fractal_drift_series(bars, cfg)
+    thr = cfg.fractal_base_thr * (1 + cfg.fractal_protection
+                                  * max(0.0, f["dim"][-1] - 1))
+    return (f["flips"][-1], f["regime"][-1], f["pressure"][-1], thr,
+            f["dim"][-1], f["trendline"][-1])
+
+
+def ema_smc_fractal_diagnostics(bars: list[Candle],
+                                cfg: StrategyConfig) -> dict:
+    diag = ema_smc_diagnostics(bars, cfg)
+    side, regime, press, thr, dim, tl = fractal_signal(bars, cfg)
+    diag.update({"fractal_side": side, "fractal_regime": regime,
+                 "fractal_pressure": press, "fractal_thr": thr,
+                 "fractal_dim": dim, "fractal_trendline": tl})
+    return diag
+
+
+def evaluate_ema_smc_fractal_signal(
+    bars: list[Candle],
+    bid: float,
+    ask: float,
+    spread_usd: float,
+    cfg: StrategyConfig | None = None,
+) -> Signal | None:
+    """Chief 1 position, tie EMA > SMC > Fractal (backtest list order).
+    EMA/SMC exits exactly as evaluate_ema_smc_signal; Fractal regime
+    flip: SL 2xATR12, TP 2R-$0.50, time stop 48. Fractal rebuild."""
+    cfg = cfg or StrategyConfig()
+    if len(bars) < cfg.ema_smc_min_history_bars:
+        return None
+    if spread_usd > cfg.max_spread_usd:
+        return None
+    atr = atr_wilder(bars, cfg.ema_smc_atr_period)
+    if not atr or atr <= 0:
+        return None
+    ema_side, ef, es = ema_cross_signal(bars, cfg)
+    if ema_side:
+        side, scout, reason, level = ema_side, "ema", "ema10/20-cross", ef
+        risk = cfg.ema_sl_atr_mult * atr
+        tp_dist = max(cfg.ema_tp_rr * risk - cfg.ema_smc_tp_offset_usd, 0.01)
+        ts = 0
+    else:
+        smc_side = smc_sides(bars, cfg.ema_smc_swing)[-1]
+        if smc_side:
+            side, scout, reason = smc_side, "smc", "choch"
+            level = bars[-1].close
+            risk = cfg.ema_smc_sl_atr_mult * atr
+            tp_dist = max(cfg.ema_smc_tp_rr * risk
+                          - cfg.ema_smc_tp_offset_usd, 0.01)
+            ts = cfg.ema_smc_time_stop_bars
+        else:
+            f_side, regime, press, thr, dim, tl = fractal_signal(bars, cfg)
+            if not f_side:
+                return None
+            side, scout = f_side, "fractal"
+            reason = "fractal-regime-flip"
+            level = tl
+            risk = cfg.fractal_sl_atr_mult * atr
+            tp_dist = max(cfg.fractal_tp_rr * risk
+                          - cfg.ema_smc_tp_offset_usd, 0.01)
+            ts = cfg.fractal_time_stop_bars
     entry = ask if side == 1 else bid
     return Signal(
         side="buy" if side == 1 else "sell",

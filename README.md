@@ -1,13 +1,14 @@
-# Exness XAU Agent EMA+SMC Bot — Railway (prep copy)
+# Exness XAU Agent EMA+SMC+Fractal Bot — Railway
 
-> **Prep copy for the Monday 2026-12-21 switch. Not deployed.**
-> `STRATEGY=ema_smc` (default here) runs the Agent desk: EMA10/20
-> Cross (SL 2.5xATR12, TP 1.5R, no time stop) + SMC CHoCH swing5
-> Pine-faithful (SL 2xATR12, TP 3R, time stop 48 bars), chief
-> 1 position first-signal-wins (EMA wins ties, restart-grid pair
-> order), same-bar re-entry after exit BLOCKED, native broker TP/SL,
-> no step-lock. Revert paths without code change:
-> `STRATEGY=snr_vwap`, `STRATEGY=agent_ws`, `STRATEGY=alignment`.
+> `STRATEGY=ema_smc_fractal` (code default, user switch 2026-12-19)
+> runs EMA10/20 Cross (SL 2.5xATR12, TP 1.5R-$0.50, no time stop) +
+> SMC CHoCH swing5 (SL 2xATR12, TP 3R-$0.50, TS48) + Fractal Drift
+> scout3 gacor stabil REBUILD (len30 dim5 drift5 disp0.5 press10
+> thr0.4 prot0.5 impulse1.25; SL 2xATR12, TP 2R-$0.50, TS48), chief
+> 1 position, tie EMA>SMC>Fractal, same-bar re-entry BLOCKED, native
+> broker TP/SL, no step-lock, lot 0.10, spread cap $0.60. Fractal
+> source protected: rebuild, not original indicator. Revert paths:
+> `STRATEGY=ema_smc`, `snr_vwap`, `agent_ws`, `alignment`.
 > See `PREPARATION_NOTES.md` for the Monday checklist, env vars,
 > verification, and known gaps. The sweep description below is
 > historical (original EA port).

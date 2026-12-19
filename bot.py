@@ -40,7 +40,8 @@ from zoneinfo import ZoneInfo
 from exness_client import ExnessApiError, ExnessClient, ExnessWS
 from strategy import (Candle, Signal, StrategyConfig, agent_diagnostics,
                       atr_wilder, avg_volume, bars_since_open,
-                      ema_smc_diagnostics, evaluate_agent_signal,
+                      ema_smc_diagnostics, ema_smc_fractal_diagnostics,
+                      evaluate_agent_signal, evaluate_ema_smc_fractal_signal,
                       evaluate_ema_smc_signal, evaluate_signal,
                       evaluate_snr_vwap_signal, fixed_lot,
                       lock_exit_hit, round_price, snr_vwap_diagnostics,
@@ -50,7 +51,7 @@ import telegram_notify
 
 log = logging.getLogger("xau-sweep.bot")
 
-BOT_COMMENT = "xau-agent-ema-smc-v1"
+BOT_COMMENT = "xau-agent-ema-smc-fractal-v1"
 # Agent position state (scout/R/lock) persisted next to the process so
 # a restart can resume step-lock on OUR position. A Railway redeploy
 # resets the container filesystem; then the position is adopted as
@@ -93,9 +94,9 @@ class BotConfig:
         default_factory=lambda: _env_int("SNAPSHOT_POLL_SECONDS", 60))
     bootstrap_bars: int = field(
         default_factory=lambda: _env_int("BOOTSTRAP_BARS", 300))
-    # ema_smc (default in this prep copy) | snr_vwap | agent_ws | alignment
+    # ema_smc_fractal (default, gacor stabil) | ema_smc | snr_vwap | agent_ws | alignment
     strategy_name: str = field(default_factory=lambda: os.getenv(
-        "STRATEGY", "ema_smc").strip().lower())
+        "STRATEGY", "ema_smc_fractal").strip().lower())
     strategy: StrategyConfig = field(default_factory=lambda: StrategyConfig(
         round_step=_env_float("ROUND_STEP", 5.0),
         sweep_min=_env_float("SWEEP_MIN", 0.15),
@@ -220,14 +221,39 @@ class Bot:
     # -- startup -------------------------------------------------------------
     def startup(self) -> None:
         cfg = self.cfg
-        if cfg.strategy_name not in ("ema_smc", "snr_vwap", "agent_ws",
-                                     "alignment"):
-            log.warning("STRATEGY=%r tidak dikenal; pakai ema_smc",
+        if cfg.strategy_name not in ("ema_smc_fractal", "ema_smc",
+                                     "snr_vwap", "agent_ws", "alignment"):
+            log.warning("STRATEGY=%r tidak dikenal; pakai ema_smc_fractal",
                         cfg.strategy_name)
-            cfg.strategy_name = "ema_smc"
+            cfg.strategy_name = "ema_smc_fractal"
         log.info("Starting XAU bot: strategy=%s %s %dm lot=%s dry_run=%s",
                  cfg.strategy_name, cfg.symbol, cfg.interval,
                  cfg.strategy.fixed_lot, cfg.dry_run)
+        if cfg.strategy_name == "ema_smc_fractal":
+            s = cfg.strategy
+            log.info(
+                "Agent gates: history>=%d bars, spread<=$%.2f, 1 posisi, "
+                "re-entry diblokir di bar exit yang sama "
+                "(blocker=reentry-same-bar), tie EMA>SMC>FRACTAL, "
+                "EMA%d/%d cross SL %.1fxATR%d TP %.1fR tanpa time stop, "
+                "SMC CHoCH swing%d SL %.1fxATR%d TP %.1fR time stop %d "
+                "bar, FRACTAL Drift rebuild len%d dim%d drift%d disp%.1f "
+                "press%d thr%.1f prot%.1f impulse%.2f SL %.1fxATR%d "
+                "TP %.1fR time stop %d bar, TP dimajukan $%.2f (offset "
+                "spread), TANPA step-lock/alignment/jam trading/max-trade/"
+                "ATR filter; lot dari FIXED_LOT=%.2f",
+                s.ema_smc_min_history_bars, s.max_spread_usd,
+                s.ema_fast, s.ema_slow, s.ema_sl_atr_mult,
+                s.ema_smc_atr_period, s.ema_tp_rr,
+                s.ema_smc_swing, s.ema_smc_sl_atr_mult,
+                s.ema_smc_atr_period, s.ema_smc_tp_rr,
+                s.ema_smc_time_stop_bars,
+                s.fractal_length, s.fractal_dim_smooth, s.fractal_drift_lb,
+                s.fractal_disp_w, s.fractal_press_smooth, s.fractal_base_thr,
+                s.fractal_protection, s.fractal_impulse_atr,
+                s.fractal_sl_atr_mult, s.ema_smc_atr_period,
+                s.fractal_tp_rr, s.fractal_time_stop_bars,
+                s.ema_smc_tp_offset_usd, s.fixed_lot)
         if cfg.strategy_name == "ema_smc":
             s = cfg.strategy
             log.info(
@@ -433,7 +459,7 @@ class Bot:
                 bars = fetched
         self.bars = bars[-500:]
         need = (self.cfg.strategy.ema_smc_min_history_bars
-                if self.cfg.strategy_name == "ema_smc"
+                if self.cfg.strategy_name in ("ema_smc", "ema_smc_fractal")
                 else self.cfg.strategy.snr_vwap_min_history_bars
                 if self.cfg.strategy_name == "snr_vwap"
                 else self.cfg.strategy.agent_min_history_bars
@@ -619,7 +645,8 @@ class Bot:
             "agent_managed": False,
         }
         saved = self._load_position_state()
-        own_scouts = {"ema_smc": ("ema", "smc"),
+        own_scouts = {"ema_smc_fractal": ("ema", "smc", "fractal"),
+                      "ema_smc": ("ema", "smc"),
                       "snr_vwap": ("snr", "vwap"),
                       "agent_ws": ("wyckoff", "smc")}.get(
                           self.cfg.strategy_name, ())
@@ -787,9 +814,10 @@ class Bot:
         pos = self.position or {}
         if pos.get("agent_managed"):
             return int(pos.get("time_stop_bars") or 0)
-        if pos.get("scout") in ("wyckoff", "smc", "snr", "vwap", "ema"):
+        if pos.get("scout") in ("wyckoff", "smc", "snr", "vwap", "ema", "fractal"):
             return int(pos.get("time_stop_bars") or 0)
-        if self.cfg.strategy_name in ("agent_ws", "snr_vwap", "ema_smc"):
+        if self.cfg.strategy_name in ("agent_ws", "snr_vwap", "ema_smc",
+                                      "ema_smc_fractal"):
             return 0  # adopted-unknown: never time-stop blindly
         return self.cfg.strategy.time_stop_bars
 
@@ -832,6 +860,9 @@ class Bot:
                      closed.time.strftime("%H:%M"), closed.close)
             return
         spread_usd = self.last_ask - self.last_bid
+        if self.cfg.strategy_name == "ema_smc_fractal":
+            self._scan_ema_smc_fractal(closed, new_bar_start, spread_usd)
+            return
         if self.cfg.strategy_name == "ema_smc":
             self._scan_ema_smc(closed, new_bar_start, spread_usd)
             return
@@ -882,6 +913,48 @@ class Bot:
                  closed.time.strftime("%H:%M"), closed.close, blocker,
                  ema, smc, diag["ema_fast"], diag["ema_slow"],
                  diag["atr"], spread_usd)
+
+    def _scan_ema_smc_fractal(self, closed: Candle,
+                              new_bar_start: datetime,
+                              spread_usd: float) -> None:
+        cfg = self.cfg.strategy
+        diag = ema_smc_fractal_diagnostics(self.bars, cfg)
+        sig = evaluate_ema_smc_fractal_signal(
+            self.bars, self.last_bid, self.last_ask, spread_usd, cfg)
+        ema = {1: "BUY", -1: "SELL", 0: "-"}[diag["ema_side"]]
+        smc = {1: "BUY", -1: "SELL", 0: "-"}[diag["smc_side"]]
+        fra = {1: "BUY", -1: "SELL", 0: "-"}[diag["fractal_side"]]
+        regime = {1: "BULL", -1: "BEAR", 0: "-"}[diag["fractal_regime"]]
+        if sig is not None:
+            log.info("Scan %s C=%.2f - SINYAL scout=%s %s %s "
+                     "EMA=%s SMC=%s FRACTAL=%s regime=%s press=%.2f "
+                     "thr=%.2f dim=%.2f ema10=%.2f ema20=%.2f "
+                     "ATR12=%.2f R=%.2f TPoff=$%.2f TS=%s spread=%.2f",
+                     closed.time.strftime("%H:%M"), closed.close,
+                     sig.scout, sig.side.upper(), sig.reason, ema, smc,
+                     fra, regime, diag["fractal_pressure"],
+                     diag["fractal_thr"], diag["fractal_dim"],
+                     diag["ema_fast"], diag["ema_slow"], diag["atr"],
+                     sig.risk, sig.tp_offset_usd,
+                     sig.time_stop_bars or "none", spread_usd)
+            self._open_signal(sig, new_bar_start)
+            return
+        if diag["history"] < cfg.ema_smc_min_history_bars:
+            blocker = (f"history {diag['history']}/"
+                       f"{cfg.ema_smc_min_history_bars} bar")
+        elif spread_usd > cfg.max_spread_usd:
+            blocker = (f"spread ${spread_usd:.2f} > "
+                       f"${cfg.max_spread_usd:.2f}")
+        else:
+            blocker = "nggak ada setup scout"
+        log.info("Scan %s C=%.2f - %s (EMA=%s SMC=%s FRACTAL=%s "
+                 "regime=%s press=%.2f thr=%.2f dim=%.2f ema10=%.2f "
+                 "ema20=%.2f ATR12=%.2f spread=%.2f)",
+                 closed.time.strftime("%H:%M"), closed.close, blocker,
+                 ema, smc, fra, regime, diag["fractal_pressure"],
+                 diag["fractal_thr"], diag["fractal_dim"],
+                 diag["ema_fast"], diag["ema_slow"], diag["atr"],
+                 spread_usd)
 
     def _scan_snr_vwap(self, closed: Candle, new_bar_start: datetime,
                        spread_usd: float) -> None:
@@ -1157,7 +1230,7 @@ class Bot:
                 "time_stop_bars": sig.time_stop_bars,
                 "step_lock": sig.step_lock,
                 "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
-                                               "vwap", "ema"),
+                                               "vwap", "ema", "fractal"),
             }
             self.trades_today += 1
             telegram_notify.notify(
@@ -1213,7 +1286,7 @@ class Bot:
             "time_stop_bars": sig.time_stop_bars,
             "step_lock": sig.step_lock,
             "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
-                                           "vwap", "ema"),
+                                           "vwap", "ema", "fractal"),
         }
         self.trades_today += 1
         self._save_position_state()

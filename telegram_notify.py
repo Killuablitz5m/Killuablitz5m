@@ -58,6 +58,29 @@ def format_start(symbol, interval, lot, dry_run, account_id,
     if balance_usc is not None:
         balance_line = (f"💵 Modal: {balance_usc:,.2f} USC "
                         f"(≈ ${balance_usc / 100:,.2f})\n")
+    if strategy_name == "ema_smc_fractal":
+        return (
+            "🥇 *XAU AGENT EMA+SMC+FRACTAL — EXNESS* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🤖 Bot online & siap tempur\n"
+            f"{mode}\n\n"
+            f"📊 Pair: {symbol}\n"
+            f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+            "⚙️ Strategi: EMA10/20 Cross + SMC CHoCH swing5 + "
+            "Fractal Drift scout3 (gacor stabil, rebuild), "
+            "1 posisi, tie EMA>SMC>Fractal\n"
+            f"📦 Lot: {lot} (fixed)\n"
+            f"🏦 Akun: {account_id} (Exness platform)\n"
+            f"{balance_line}"
+            "🎯 EMA: TP 1.5R-$0.50 / SL 2.5xATR12 / tanpa time stop\n"
+            "🎯 SMC: TP 3R-$0.50 / SL 2xATR12 / time stop 48 bar\n"
+            "🎯 FRACTAL: TP 2R-$0.50 / SL 2xATR12 / time stop 48 bar\n"
+            "🎯 TP dimajukan $0.50 (5 USC lot 0.10, kompensasi spread)\n"
+            "🔒 Tanpa step-lock — TP/SL native broker\n\n"
+            "👀 Menunggu sinyal scout…\n"
+            "⌨️ Command: /status /posisi /saldo /pnl /kalender /chart /wallpaper\n"
+            f"🕐 {_now_wib()}"
+        )
     if strategy_name == "ema_smc":
         return (
             "🥇 *XAU AGENT EMA+SMC — EXNESS* 🥇\n"
@@ -145,12 +168,14 @@ def _format_agent_entry(sig, lot, symbol, interval) -> str:
     side = "BUY 📈" if is_buy else "SELL 📉"
     scout = {"wyckoff": "Wyckoff", "smc": "SMC CHoCH",
              "snr": "SNR Breakout", "vwap": "VWAP Reclaim",
-             "ema": "EMA10/20 Cross"}.get(
+             "ema": "EMA10/20 Cross",
+             "fractal": "Fractal Drift"}.get(
                  sig.scout, sig.scout)
     tp_dist = abs(sig.tp - sig.entry_price)
     ts = (f"{sig.time_stop_bars} bar" if sig.time_stop_bars
           else "tanpa time stop")
-    title = ("XAU AGENT EMA+SMC" if sig.scout == "ema"
+    title = ("XAU AGENT EMA+SMC+FRACTAL" if sig.scout == "fractal"
+             else "XAU AGENT EMA+SMC" if sig.scout == "ema"
              or (sig.scout == "smc" and not getattr(sig, "step_lock", False))
              else "XAU AGENT SNR+VWAP" if sig.scout in ("snr", "vwap")
              else "XAU AGENT W+S")
@@ -213,7 +238,7 @@ def format_adopted_unknown(symbol, side, entry, sl, tp) -> str:
 
 def format_entry(sig, lot, symbol, interval) -> str:
     if getattr(sig, "scout", "alignment") in ("wyckoff", "smc", "snr",
-                                              "vwap", "ema"):
+                                              "vwap", "ema", "fractal"):
         return _format_agent_entry(sig, lot, symbol, interval)
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
