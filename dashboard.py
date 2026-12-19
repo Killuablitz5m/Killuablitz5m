@@ -53,6 +53,7 @@ MAGIC_TTL_SECONDS = 600          # 10 minutes
 SESSION_TTL_SECONDS = 30 * 86400 # 30 days
 ACCOUNT_CACHE_TTL = 10.0         # ~10s account + snapshot cache
 DEALS_CACHE_TTL = 60.0           # ~60s deals history cache
+CANDLES_CACHE_TTL = 60.0         # ~60s candle-history fallback cache
 ALLOWED_RANGES = {1, 7, 30, 90}
 
 MONTHS_ID = [
@@ -387,6 +388,31 @@ def generate_magic_link(
 # Exness Caching & Data Assembly
 # ---------------------------------------------------------------------------
 
+def _parse_history_candle(item: Any) -> tuple[Candle, float | None, float | None] | None:
+    if not isinstance(item, dict):
+        return None
+    t = _parse_ts(item.get("time"))
+    if t is None:
+        return None
+    try:
+        bid_side = item.get("bid") if isinstance(item.get("bid"), dict) else None
+        ask_side = item.get("ask") if isinstance(item.get("ask"), dict) else None
+        side = bid_side or item
+        bar = Candle(
+            time=t,
+            open=float(side["open"]),
+            high=float(side["high"]),
+            low=float(side["low"]),
+            close=float(side["close"]),
+            volume=float(item.get("volume", 0) or 0),
+        )
+        last_bid = float(bid_side["close"]) if bid_side else bar.close
+        last_ask = float(ask_side["close"]) if ask_side else None
+        return bar, last_bid, last_ask
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class ExnessDataCache:
     """Thread-safe TTL cache for Exness read-only API calls."""
 
@@ -405,6 +431,8 @@ class ExnessDataCache:
         self._snapshot_at: float = 0.0
         self._snapshot_error: str | None = None
         self._deals: dict[str, dict[str, Any]] = {}
+        self._candles: dict[str, dict[str, Any]] = {}
+        self._candles_fetch_lock = threading.Lock()
         # Single-flight locks: concurrent dashboard requests must not stampede
         # the Exness API (or compete with the trading loop) on cache expiry.
         self._account_fetch_lock = threading.Lock()
@@ -486,6 +514,80 @@ class ExnessDataCache:
                 "snapshot_stale": bool(self._snapshot is not None and self._snapshot_error),
                 "snapshot_error": self._snapshot_error,
             }
+
+    def get_candles(
+        self,
+        client: Any,
+        symbol: str,
+        interval: int,
+        now_utc: datetime,
+    ) -> dict[str, Any]:
+        """Read-only candle-history fallback for weekend/pre-bootstrap.
+
+        The trading bot waits for the market to reopen before its own
+        bootstrap, so on a weekend redeploy its in-memory bars are empty
+        and the dashboard chart would sit on "waiting" until Monday.
+        Fetch the last closed M5 bars straight from Exness instead,
+        widening the window across the weekend gap like the bot does.
+        """
+        key = f"{symbol}:M{interval}"
+        t = time.time()
+        with self._lock:
+            entry = self._candles.get(key)
+            if entry and (t - entry["fetched_at"]) < CANDLES_CACHE_TTL:
+                return entry
+        with self._candles_fetch_lock:
+            with self._lock:
+                entry = self._candles.get(key)
+                if entry and (time.time() - entry["fetched_at"]) < CANDLES_CACHE_TTL:
+                    return entry
+            bars: list[Candle] = []
+            last_bid = None
+            last_ask = None
+            error = None
+            if client is None or not hasattr(client, "get_candles"):
+                error = "Candle history Exness tidak tersedia"
+            else:
+                for window_min in (30 * 60, 54 * 60, 78 * 60, 82 * 60):
+                    if len(bars) >= 300:
+                        break
+                    start = now_utc - timedelta(minutes=window_min)
+                    try:
+                        raw = client.get_candles(
+                            symbol, f"M{interval}", start,
+                            to_dt=now_utc, price_type="both",
+                        )
+                    except Exception as e:
+                        error = f"Candle history gagal: {e}"
+                        break
+                    fetched: list[Candle] = []
+                    bid = ask = None
+                    for item in raw or []:
+                        parsed = _parse_history_candle(item)
+                        if parsed is None:
+                            continue
+                        bar, b, a = parsed
+                        # Only closed bars, matching the bot bootstrap.
+                        if bar.time + timedelta(minutes=interval) <= now_utc:
+                            fetched.append(bar)
+                            bid, ask = b, a
+                    fetched.sort(key=lambda b: b.time)
+                    if len(fetched) > len(bars) and (
+                        not bars or fetched[-1].time >= bars[-1].time
+                    ):
+                        bars = fetched[-500:]
+                        last_bid, last_ask = bid, ask
+                        error = None
+            result = {
+                "bars": bars,
+                "last_bid": last_bid,
+                "last_ask": last_ask,
+                "fetched_at": time.time(),
+                "error": error if not bars else None,
+            }
+            with self._lock:
+                self._candles[key] = result
+            return result
 
     def get_deals(
         self,
@@ -620,6 +722,17 @@ def _fetch_deals_chunked(
                 limit=200,
             )
         except Exception as e:
+            # Exness rejects some older/exact windows with 3004
+            # REQUEST_INVALID_TIME_RANGE; split and retry instead of
+            # surfacing a scary banner for a recoverable window.
+            if (
+                ("REQUEST_INVALID_TIME_RANGE" in str(e) or "3004" in str(e))
+                and (win_end - win_start) > timedelta(days=1)
+            ):
+                midpoint = win_start + (win_end - win_start) / 2
+                fetch_window(win_start, midpoint)
+                fetch_window(midpoint, win_end)
+                return
             errors.append(
                 f"deals({deal_type} {win_start.strftime('%Y-%m-%d %H:%M')}.."
                 f"{win_end.strftime('%Y-%m-%d %H:%M')}) gagal: {e}"
@@ -824,6 +937,11 @@ def parse_account_info(
             used_margin = max(0.0, diff)
             used_margin_derived = True
 
+    free_margin_derived = False
+    if free_margin is None and equity is not None and used_margin is not None:
+        free_margin = equity - used_margin
+        free_margin_derived = True
+
     margin_level = _extract_num_shallow(dyn_sources, ("margin_level",))
     margin_level_derived = False
     if margin_level is None and equity is not None and used_margin is not None and used_margin > 0:
@@ -849,6 +967,7 @@ def parse_account_info(
         "balance": balance,
         "equity": equity,
         "free_margin": free_margin,
+        "free_margin_derived": free_margin_derived,
         "used_margin": used_margin,
         "used_margin_derived": used_margin_derived,
         "margin_level": margin_level,
@@ -1720,6 +1839,35 @@ def build_dashboard_payload(
         recent_trades.append(clean)
 
     # 3. Positions, Market, Bot, Candles, Diagnostics
+    candle_error = None
+    state_bars = list(state.get("bars") or [])
+    last_state_bar = state_bars[-1].time if state_bars else None
+    bars_stale = (
+        last_state_bar is None
+        or (now_utc - last_state_bar) > timedelta(minutes=20)
+    )
+    if len(state_bars) < 180 or bars_stale:
+        hist = cache.get_candles(
+            client,
+            str(state.get("symbol") or "XAUUSD"),
+            int(state.get("interval") or 5),
+            now_utc,
+        )
+        hist_bars = list(hist.get("bars") or [])
+        if hist_bars and (
+            len(hist_bars) > len(state_bars)
+            or last_state_bar is None
+            or hist_bars[-1].time > last_state_bar
+        ):
+            state = dict(state)
+            state["bars"] = hist_bars
+            state["last_bar_time"] = hist_bars[-1].time
+            if state.get("last_bid") is None or bars_stale:
+                state["last_bid"] = hist.get("last_bid")
+                state["last_ask"] = hist.get("last_ask")
+        elif hist.get("error") and not state_bars:
+            candle_error = hist["error"]
+
     positions = parse_open_positions(acct_snap["snapshot"], state, now_utc)
     candles_payload, diag_data = build_candles_and_diagnostics(state, positions)
 
@@ -1735,7 +1883,13 @@ def build_dashboard_payload(
         datetime.fromtimestamp(last_tick_ts, tz=timezone.utc) if last_tick_ts > 0 else None
     )
     tick_age_sec = max(0.0, time.time() - last_tick_ts) if last_tick_ts > 0 else None
-    if tick_age_sec is None:
+    last_bar_age = (
+        (now_utc - _parse_ts(state.get("last_bar_time"))).total_seconds()
+        if _parse_ts(state.get("last_bar_time")) else None
+    )
+    if (tick_age_sec is None or tick_age_sec > 1800) and last_bar_age is not None and last_bar_age > 1800:
+        freshness = "closed"
+    elif tick_age_sec is None:
         freshness = "waiting"
     elif tick_age_sec <= 30:
         freshness = "live"
@@ -1757,6 +1911,8 @@ def build_dashboard_payload(
         errors.append({"source": "deals", "message": deals_res["error"]})
     if month_deals_res is not deals_res and month_deals_res.get("error"):
         errors.append({"source": "calendar", "message": month_deals_res["error"]})
+    if candle_error:
+        errors.append({"source": "candles", "message": candle_error})
     if diag_data.get("error"):
         errors.append({"source": "diagnostics", "message": diag_data["error"]})
 

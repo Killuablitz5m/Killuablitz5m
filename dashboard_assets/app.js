@@ -166,6 +166,7 @@
       delayed: { cls: "chip-warn", txt: "Market: Tertunda" },
       stale: { cls: "chip-warn", txt: "Market: Stale" },
       waiting: { cls: "chip-warn", txt: "Market: Menunggu Tick" },
+      closed: { cls: "chip", txt: "Market: Tutup (Weekend)" },
     };
     const fm = freshMap[mkt.freshness] || freshMap.waiting;
     const mktChip = $("chip-market");
@@ -210,7 +211,9 @@
 
     // Market & Account Details
     $("mkt-title").textContent = `${mkt.symbol || "XAUUSD"} ${mkt.timeframe || "M5"} — Harga & Spread`;
-    $("mkt-sub").textContent = mkt.last_tick_wib ? `Tick terakhir ${mkt.last_tick_wib}` : "Menunggu tick harga…";
+    $("mkt-sub").textContent = mkt.freshness === "closed"
+      ? `Market tutup — bar terakhir ${mkt.last_bar_wib || "—"}`
+      : (mkt.last_tick_wib ? `Tick terakhir ${mkt.last_tick_wib}` : "Menunggu tick harga…");
     $("mkt-bid").textContent = fmtPrice(mkt.bid);
     $("mkt-ask").textContent = fmtPrice(mkt.ask);
     $("mkt-spread").textContent = mkt.spread !== null && mkt.spread !== undefined
@@ -225,7 +228,7 @@
       spChip.textContent = "Spread Melebihi Batas";
     } else {
       spChip.className = "chip";
-      spChip.textContent = "Menunggu Spread";
+      spChip.textContent = mkt.freshness === "closed" ? "Spread Terakhir" : "Menunggu Spread";
     }
 
     $("mkt-tick-time").textContent = mkt.last_tick_wib || "—";
@@ -516,7 +519,7 @@
     const { ctx, w, h } = prepCanvas(canvas);
     const bars = cData.items || [];
     if (!bars.length) {
-      drawEmptyCanvas(ctx, w, h, "Menunggu data candle M5…");
+      drawEmptyCanvas(ctx, w, h, "Data candle belum tersedia dari Exness");
       return;
     }
 

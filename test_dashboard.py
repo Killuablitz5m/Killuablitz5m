@@ -790,6 +790,51 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(slow.account_calls, 1)
         self.assertEqual(slow.snapshot_calls, 1)
 
+    def test_weekend_chart_fallback_invalid_deals_split_and_free_margin(self):
+        now = datetime(2026, 12, 20, 5, 18, tzinfo=WIB).astimezone(timezone.utc)
+
+        class WeekendClient(FakeExnessClient):
+            def get_snapshot(self):
+                return {
+                    "account_state": {"balance": "1202.80", "equity": "1202.80", "used_margin": "0.00"},
+                    "positions": [], "orders": [],
+                }
+
+            def get_candles(self, instrument, timeframe, from_dt, to_dt=None, price_type="both"):
+                # Friday close ~24h ago; only wider windows contain bars.
+                if (to_dt - from_dt) < timedelta(hours=40):
+                    return []
+                bars = _make_bars(300, now_utc=now - timedelta(hours=24))
+                return [
+                    {
+                        "time": b.time.isoformat(),
+                        "bid": {"open": b.open, "high": b.high, "low": b.low, "close": b.close},
+                        "ask": {"open": b.open + 0.35, "high": b.high + 0.35, "low": b.low + 0.35, "close": b.close + 0.35},
+                        "volume": b.volume,
+                    }
+                    for b in bars if from_dt <= b.time <= to_dt
+                ]
+
+            def get_deals_history(self, from_dt, to_dt, deal_type="close", instrument=None, limit=200):
+                if (to_dt - from_dt) >= timedelta(days=7):
+                    raise RuntimeError("Exness API error HTTP 400 code=3004: REQUEST_INVALID_TIME_RANGE")
+                return super().get_deals_history(from_dt, to_dt, deal_type, instrument, limit)
+
+        client = WeekendClient(now_utc=now)
+        b = _make_bot(client, bars=[])
+        b.last_bid = None
+        b.last_ask = None
+        b.last_tick_at = 0.0
+        b.last_bar_time = None
+        payload = dashboard.build_dashboard_payload(b, dashboard.ExnessDataCache(), range_days=30, now_utc=now)
+        self.assertEqual(payload["candles"]["count"], 120)
+        self.assertEqual(payload["market"]["freshness"], "closed")
+        self.assertIsNotNone(payload["market"]["bid"])
+        self.assertIsNotNone(payload["market"]["ask"])
+        self.assertEqual(payload["errors"], [])
+        self.assertEqual(payload["account"]["free_margin"], 1202.80)
+        self.assertTrue(payload["account"]["free_margin_derived"])
+
     def test_telegram_dashboard_command_owner_only(self):
         sent = []
         orig_notify = telegram_notify.notify
