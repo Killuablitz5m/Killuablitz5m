@@ -118,6 +118,10 @@ parameters, same filters, same exits.
 | `MAX_SPREAD_PTS` | `60` | Spread filter (points) |
 | `MAX_TRADES_DAY` | `4` | Max trades per day |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Optional; silent when empty |
+| `DASHBOARD_ENABLED` | `true` | Run read-only web dashboard inside bot process |
+| `PORT` | `8080` | Dashboard HTTP listen port (`0.0.0.0:$PORT`, auto-set by Railway) |
+| `DASHBOARD_PUBLIC_URL` | — | Optional override for `/dashboard` magic-link base URL (falls back to `https://$RAILWAY_PUBLIC_DOMAIN`) |
+| `DASHBOARD_SECRET` | — | Optional HMAC signing secret (falls back to HMAC derived from `TELEGRAM_BOT_TOKEN` + `EXNESS_ACCOUNT_ID`) |
 | `SNAPSHOT_POLL_SECONDS` | `60` | Position reconciliation cadence |
 | `BOOTSTRAP_BARS` | `300` | Candles fetched at startup |
 
@@ -183,8 +187,38 @@ always KENA TP / KENA SL / TIME STOP, with PnL + remaining balance).
 Owner-only commands in the same chat: `/status`, `/posisi`, `/saldo`,
 `/pnl` (today WIB + card), `/kalender` (monthly profit calendar;
 `/kalender lalu` for last month, `/kalender 2026-11` for a specific
-month), `/chart`, `/help`. Commands are read-only; they cannot open or
-close trades.
+month), `/chart`, `/dashboard` (signed 10-minute web dashboard login link),
+`/help`. Commands are read-only; they cannot open or close trades.
+
+## Read-Only Web Dashboard (KILLUA BLITZ)
+
+The bot starts a stdlib-only, strictly **read-only** HTTP dashboard in a
+fail-safe daemon thread listening on `0.0.0.0:$PORT` (default `8080`). Any
+startup or runtime dashboard error logs a warning and never blocks or crashes
+trading.
+
+* **Access & Security:**
+  * Unauthenticated `GET /` shows a locked screen; `GET /api/dashboard` returns
+    `401` JSON (`Cache-Control: no-store`). Only `GET` and `HEAD` are allowed;
+    `POST`/`PUT`/`PATCH`/`DELETE` return `405 Method Not Allowed`.
+  * `/healthz` is public and returns `{"ok": true, "status": "ok"}` with no
+    account or trading data.
+  * Owner-only `/dashboard` command in Telegram sends a signed, 10-minute
+    expiring magic-link (`/auth/login?token=...`) built from
+    `DASHBOARD_PUBLIC_URL` or `https://$RAILWAY_PUBLIC_DOMAIN`.
+  * Signing secret uses `DASHBOARD_SECRET` if set, otherwise derives an HMAC
+    key from `TELEGRAM_BOT_TOKEN` + `EXNESS_ACCOUNT_ID` (never exposed).
+  * Valid login sets an `HttpOnly`, `SameSite=Lax` signed cookie (`Secure` on
+    HTTPS / Railway) valid for 30 days and redirects to `/`.
+  * Account IDs are masked to the last 4 digits (`****1234`) in UI and API.
+* **Railway Public Networking:**
+  * In Railway service settings → **Networking → Public Networking**, generate
+    a domain targeting port `8080` (or `$PORT`). Railway automatically sets
+    `RAILWAY_PUBLIC_DOMAIN` and `PORT`, so no new Railway variables are
+    required for normal operation.
+* **Local Preview Mode (Screenshots):**
+  * Run `python dashboard.py --preview` (binds `127.0.0.1:8080` by default) to
+    view sample data clearly marked `PREVIEW — DATA CONTOH`.
 
 Wallpaper: send any photo to the bot and it becomes the background of
 both the PnL card and the profit calendar (previews are sent back);
@@ -203,6 +237,8 @@ python test_telegram.py   # commands, chart/PnL card, wallpaper, close fallback
 python test_close.py      # close-notification failure handling
 python test_signing.py    # 5 tests: RFC 8032 signing vector, key
                           # validation, PEM roundtrip, idempotency keys
+python test_dashboard.py  # offline tests: auth, read-only 405, Exness parsing,
+                          # deal pairing, metrics/calendar, preview, UI assets
 ```
 
 ## Files
@@ -214,6 +250,8 @@ python test_signing.py    # 5 tests: RFC 8032 signing vector, key
 | `exness_client.py` | Ed25519 signing, REST, Access Point discovery, WebSocket |
 | `telegram_notify.py` | Telegram alerts + owner-only commands (silent when unconfigured) |
 | `chart_card.py` | MT5-style chart image + PnL card rendering (Pillow) |
-| `test_strategy.py` / `test_signing.py` | Offline tests |
+| `dashboard.py` | Read-only web dashboard server, magic-link auth, cache, analytics & preview |
+| `dashboard_assets/` | Indonesian mobile-first UI (`index.html`, `locked.html`, `styles.css`, `app.js`) |
+| `test_strategy.py` / `test_signing.py` / `test_dashboard.py` | Offline tests |
 | `requirements.txt` / `Dockerfile` / `railway.json` | Railway deploy |
 | `.env.example` | Railway Variables template |

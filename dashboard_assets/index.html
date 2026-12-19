@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KILLUA BLITZ — Exness Live Dashboard</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <!-- Preview Banner -->
+    <div id="preview-banner" class="preview-banner hidden" role="status">
+      <span>Preview — data contoh, bukan data akun live</span>
+      <span>Mode lokal</span>
+    </div>
+
+    <!-- Error / Stale Banner -->
+    <div id="alert-banner" class="alert-banner hidden" role="alert" aria-live="polite"></div>
+
+    <!-- Killua XAUUSD poster hero -->
+    <section class="poster-hero" aria-label="Killua XAUUSD">
+      <div class="poster-hero-copy">
+        <div class="poster-hero-kicker">XAUUSD • EMA + SMC + FRACTAL</div>
+        <div class="poster-hero-line">Analyze. Entry. Manage Risk. Take Profit.</div>
+      </div>
+    </section>
+
+    <!-- Header -->
+    <header class="glass topbar">
+      <div class="brand-wrap">
+        <div class="brand-row">
+          <h1 class="brand-title">KILLUA BLITZ</h1>
+          <span class="brand-sub">Exness Live Dashboard</span>
+          <span class="chip chip-cyan">READ-ONLY</span>
+        </div>
+        <div class="chips-row">
+          <span id="chip-mode" class="chip chip-live"><span class="dot dot-pulse"></span><span>LIVE</span></span>
+          <span id="chip-market" class="chip chip-ok">Data: —</span>
+          <span id="chip-account" class="chip">Akun: —</span>
+        </div>
+      </div>
+      <div class="controls-wrap">
+        <div id="last-updated" class="updated-text" aria-live="polite">Memuat data…</div>
+        <div class="btn-row">
+          <button id="btn-refresh" type="button" class="btn" aria-label="Muat ulang data dashboard">
+            <span id="refresh-label">Muat Ulang</span>
+          </button>
+          <button id="btn-auto" type="button" class="btn is-active" aria-pressed="true" aria-label="Toggle auto refresh 10 detik">
+            <span class="dot dot-pulse"></span>
+            <span id="auto-label">Auto 10d: ON</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Hero KPI Cards -->
+    <section class="hero-grid" aria-label="Ringkasan Akun">
+      <article class="glass hero-card">
+        <div class="kpi-label"><span>Saldo (Balance)</span></div>
+        <div id="hero-balance" class="kpi-val num">—</div>
+        <div id="hero-balance-usd" class="kpi-sub num">—</div>
+      </article>
+      <article class="glass hero-card">
+        <div class="kpi-label"><span>Ekuitas (Equity)</span></div>
+        <div id="hero-equity" class="kpi-val num">—</div>
+        <div id="hero-equity-usd" class="kpi-sub num">—</div>
+      </article>
+      <article class="glass hero-card">
+        <div class="kpi-label"><span>Floating PnL</span><span id="tag-floating" class="tag-mini hidden"></span></div>
+        <div id="hero-floating" class="kpi-val num">—</div>
+        <div id="hero-floating-usd" class="kpi-sub num">—</div>
+      </article>
+      <article class="glass hero-card">
+        <div class="kpi-label"><span>Margin Bebas</span></div>
+        <div id="hero-free-margin" class="kpi-val num">—</div>
+        <div id="hero-free-margin-usd" class="kpi-sub num">—</div>
+      </article>
+      <article class="glass hero-card">
+        <div class="kpi-label"><span>Margin Level</span><span id="tag-ml" class="tag-mini hidden"></span></div>
+        <div id="hero-margin-level" class="kpi-val num">—</div>
+        <div id="hero-used-margin" class="kpi-sub num">Terpakai: —</div>
+      </article>
+    </section>
+
+    <!-- Live Price & Account Detail -->
+    <section class="two-col">
+      <article class="glass panel" aria-label="Harga Live XAUUSD">
+        <div class="panel-head">
+          <div>
+            <h2 id="mkt-title" class="panel-title">XAUUSD M5 — Harga &amp; Spread</h2>
+            <div id="mkt-sub" class="panel-sub">Menunggu tick harga…</div>
+          </div>
+          <span id="chip-spread" class="chip">—</span>
+        </div>
+        <div class="price-trio">
+          <div class="price-box">
+            <div class="kv-k">Bid</div>
+            <div id="mkt-bid" class="kv-v num">—</div>
+          </div>
+          <div class="price-box">
+            <div class="kv-k">Ask</div>
+            <div id="mkt-ask" class="kv-v num">—</div>
+          </div>
+          <div class="price-box">
+            <div class="kv-k">Spread / Batas</div>
+            <div id="mkt-spread" class="kv-v num">—</div>
+          </div>
+        </div>
+        <div class="kv-grid kv-grid-3">
+          <div class="kv-item">
+            <span class="kv-k">Tick Terakhir</span>
+            <span id="mkt-tick-time" class="kv-v num">—</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">Bar Close Terakhir</span>
+            <span id="mkt-bar-time" class="kv-v num">—</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">Lot Tetap</span>
+            <span id="bot-lot" class="kv-v num">—</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="glass panel" aria-label="Detail Akun Exness">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Detail Akun Exness</h2>
+            <div id="acct-type-sub" class="panel-sub">Standard Cent (USC)</div>
+          </div>
+          <span id="acct-status-chip" class="chip">—</span>
+        </div>
+        <div class="kv-grid kv-grid-3">
+          <div class="kv-item">
+            <span class="kv-k">ID Akun</span>
+            <span id="acct-id" class="kv-v num">—</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">Mata Uang</span>
+            <span id="acct-currency" class="kv-v">—</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">Leverage</span>
+            <span id="acct-leverage" class="kv-v num">—</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">Margin Terpakai</span>
+            <span id="acct-used-margin" class="kv-v num">—</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">Kredit / Bonus</span>
+            <span id="acct-credit" class="kv-v num">—</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">Uptime Bot / Trade Hari Ini</span>
+            <span id="bot-uptime-trades" class="kv-v num">—</span>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Chart M5 & Open Position -->
+    <section class="two-col two-col-wide">
+      <article class="glass panel" aria-label="Chart Candlestick M5">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Chart XAUUSD M5 (EMA10 / EMA20)</h2>
+            <div id="candle-sub" class="panel-sub">Maksimal 120 bar terakhir + garis Entry / TP / SL</div>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="canvas-candles" class="chart-canvas" aria-label="Chart candlestick XAUUSD M5"></canvas>
+          <div id="candle-tooltip" class="chart-tooltip hidden"></div>
+        </div>
+        <div class="legend-row">
+          <span class="legend-item"><span class="swatch swatch-ema10"></span>EMA10</span>
+          <span class="legend-item"><span class="swatch swatch-ema20"></span>EMA20</span>
+          <span class="legend-item"><span class="swatch swatch-entry"></span>Bid/Entry</span>
+          <span class="legend-item"><span class="swatch swatch-tp"></span>TP</span>
+          <span class="legend-item"><span class="swatch swatch-sl"></span>SL</span>
+        </div>
+      </article>
+
+      <article class="glass panel" aria-label="Posisi Terbuka">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Posisi Terbuka</h2>
+            <div class="panel-sub">Data snapshot broker + tracking bot</div>
+          </div>
+          <span id="pos-count-chip" class="chip">0 Terbuka</span>
+        </div>
+        <div id="positions-container"></div>
+      </article>
+    </section>
+
+    <!-- Performance Range + KPI Grid -->
+    <section class="glass panel" aria-label="Performa Trading">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Performa Trading (Close Deals)</h2>
+          <div id="perf-period-label" class="panel-sub">Periode: —</div>
+        </div>
+        <div class="range-bar" role="group" aria-label="Pilih rentang performa">
+          <button type="button" class="range-btn" data-range="1" aria-pressed="false">Hari ini</button>
+          <button type="button" class="range-btn" data-range="7" aria-pressed="false">7 Hari</button>
+          <button type="button" class="range-btn is-active" data-range="30" aria-pressed="true">30 Hari</button>
+          <button type="button" class="range-btn" data-range="90" aria-pressed="false">90 Hari</button>
+        </div>
+      </div>
+
+      <div id="perf-kpi-grid" class="kpi-grid"></div>
+    </section>
+
+    <!-- Equity Curve & Daily PnL -->
+    <section class="two-col">
+      <article class="glass panel" aria-label="Kurva PnL Terealisasi">
+        <div class="panel-head">
+          <div>
+            <h2 id="equity-title" class="panel-title">Kurva PnL Terealisasi</h2>
+            <div id="equity-sub" class="panel-sub">Deposit/penarikan dikecualikan — hanya hasil trade close</div>
+          </div>
+        </div>
+        <div class="chart-wrap chart-wrap-sm">
+          <canvas id="canvas-equity" class="chart-canvas" aria-label="Kurva kumulatif PnL terealisasi"></canvas>
+          <div id="equity-tooltip" class="chart-tooltip hidden"></div>
+        </div>
+      </article>
+
+      <article class="glass panel" aria-label="PnL Harian WIB">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">PnL Harian (WIB)</h2>
+            <div class="panel-sub">Dikelompokkan berdasarkan tanggal Asia/Jakarta</div>
+          </div>
+        </div>
+        <div class="chart-wrap chart-wrap-sm">
+          <canvas id="canvas-daily" class="chart-canvas" aria-label="Grafik batang PnL harian"></canvas>
+          <div id="daily-tooltip" class="chart-tooltip hidden"></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Calendar & Breakdowns -->
+    <section class="two-col">
+      <article class="glass panel" aria-label="Profit Calendar Bulan Ini">
+        <div class="panel-head">
+          <div>
+            <h2 id="cal-title" class="panel-title">Kalender Profit</h2>
+            <div id="cal-sub" class="panel-sub">—</div>
+          </div>
+          <span id="cal-total-chip" class="chip">—</span>
+        </div>
+        <div class="cal-weekdays">
+          <div class="cal-wd">Sen</div>
+          <div class="cal-wd">Sel</div>
+          <div class="cal-wd">Rab</div>
+          <div class="cal-wd">Kam</div>
+          <div class="cal-wd">Jum</div>
+          <div class="cal-wd">Sab</div>
+          <div class="cal-wd">Min</div>
+        </div>
+        <div id="cal-grid" class="cal-grid"></div>
+      </article>
+
+      <article class="glass panel" aria-label="Breakdown Performa">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Breakdown Performa</h2>
+            <div class="panel-sub">Arah, simbol, dan scout (hanya jika teridentifikasi)</div>
+          </div>
+        </div>
+        <div id="breakdowns-container" class="breakdown-stack"></div>
+      </article>
+    </section>
+
+    <!-- Recent Trades -->
+    <section class="glass panel" aria-label="Riwayat Trade Terbaru">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Riwayat Trade Terbaru</h2>
+          <div id="trades-sub" class="panel-sub">Terbaru di atas (waktu WIB)</div>
+        </div>
+        <span id="trades-count-chip" class="chip">0 Trade</span>
+      </div>
+      <div class="trades-table-wrap">
+        <table class="trades-table">
+          <thead>
+            <tr>
+              <th>Close (WIB)</th>
+              <th>Open (WIB)</th>
+              <th>Simbol</th>
+              <th>Arah</th>
+              <th>Lot</th>
+              <th>Entry</th>
+              <th>Exit</th>
+              <th>PnL</th>
+              <th>Durasi</th>
+              <th>Scout / Alasan</th>
+            </tr>
+          </thead>
+          <tbody id="trades-tbody"></tbody>
+        </table>
+      </div>
+      <div id="trades-cards" class="trades-cards"></div>
+    </section>
+
+    <!-- Bot & Strategy Diagnostics -->
+    <section class="glass panel" aria-label="Diagnostik Bot dan Strategi">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">Diagnostik Bot &amp; Strategi</h2>
+          <div id="diag-summary" class="panel-sub">—</div>
+        </div>
+        <span id="diag-history-chip" class="chip">History: —</span>
+      </div>
+      <div id="diag-grid" class="kv-grid kv-grid-3"></div>
+    </section>
+  </div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

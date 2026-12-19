@@ -36,6 +36,7 @@ COMMANDS = [
     ("kalender", "Profit calendar bulan ini"),
     ("chart", "Gambar chart XAUUSD M5 sekarang"),
     ("wallpaper", "Ganti wallpaper card + kalender (kirim foto)"),
+    ("dashboard", "Link login web dashboard"),
     ("help", "Daftar command"),
 ]
 

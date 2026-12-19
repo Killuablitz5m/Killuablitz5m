@@ -94,6 +94,14 @@ class BotConfig:
         default_factory=lambda: _env_int("SNAPSHOT_POLL_SECONDS", 60))
     bootstrap_bars: int = field(
         default_factory=lambda: _env_int("BOOTSTRAP_BARS", 300))
+    dashboard_enabled: bool = field(
+        default_factory=lambda: _env_bool("DASHBOARD_ENABLED", True))
+    dashboard_port: int = field(
+        default_factory=lambda: _env_int("PORT", 8080))
+    dashboard_public_url: str = field(
+        default_factory=lambda: os.getenv("DASHBOARD_PUBLIC_URL", ""))
+    dashboard_secret: str = field(
+        default_factory=lambda: os.getenv("DASHBOARD_SECRET", ""))
     # ema_smc_fractal (default, gacor stabil) | ema_smc | snr_vwap | agent_ws | alignment
     strategy_name: str = field(default_factory=lambda: os.getenv(
         "STRATEGY", "ema_smc_fractal").strip().lower())
@@ -200,6 +208,7 @@ class Bot:
         self._snapshot_keys_logged = False
         self.started_at = time.time()
         self.last_bar_time: datetime | None = None
+        self._dashboard_server = None
         self._lock_thread_running = False
         self._exit_bar_override: datetime | None = None
         # Chief rule from the Python backtest: no re-entry on the bar
@@ -210,6 +219,38 @@ class Bot:
         saved = self._load_position_state()
         if saved and saved.get("last_exit_bar"):
             self.last_exit_bar = _parse_ts(saved["last_exit_bar"])
+
+    def dashboard_state(self) -> dict:
+        """Thread-safe snapshot of bot state for the read-only web dashboard."""
+        lock = getattr(self, "_lock", None)
+        if lock is not None:
+            lock.acquire()
+        try:
+            return {
+                "client": getattr(self, "client", None),
+                "account_id": self.cfg.account_id,
+                "symbol": self.cfg.symbol,
+                "interval": self.cfg.interval,
+                "dry_run": self.cfg.dry_run,
+                "strategy_name": self.cfg.strategy_name,
+                "strategy_cfg": self.cfg.strategy,
+                "bars": list(getattr(self, "bars", []) or []),
+                "cur": dict(self.cur) if getattr(self, "cur", None) else None,
+                "last_bid": getattr(self, "last_bid", None),
+                "last_ask": getattr(self, "last_ask", None),
+                "last_tick_at": getattr(self, "last_tick_at", 0.0),
+                "last_bar_time": getattr(self, "last_bar_time", None),
+                "position": dict(self.position) if getattr(self, "position", None) else None,
+                "trades_today": getattr(self, "trades_today", 0),
+                "started_at": getattr(self, "started_at", time.time()),
+                "point_digits": getattr(self, "point_digits", 2),
+                "vol_min": getattr(self, "vol_min", 0.01),
+                "vol_max": getattr(self, "vol_max", 200.0),
+                "vol_step": getattr(self, "vol_step", 0.01),
+            }
+        finally:
+            if lock is not None:
+                lock.release()
 
     # -- time helpers ------------------------------------------------------
     def _now_tz(self) -> datetime:
@@ -1743,6 +1784,7 @@ class Bot:
             "/profit": lambda: self._cmd_kalender(arg),
             "/chart": self._cmd_chart,
             "/wallpaper": lambda: self._cmd_wallpaper(arg),
+            "/dashboard": self._cmd_dashboard,
             "/help": lambda: telegram_notify.notify(
                 telegram_notify.format_help()),
             "/start": lambda: telegram_notify.notify(
@@ -1928,6 +1970,28 @@ class Bot:
             "bot di-redeploy wallpaper balik bawaan dan tinggal kirim "
             "ulang fotonya.")
 
+    def _cmd_dashboard(self) -> None:
+        import dashboard
+        url = dashboard.generate_magic_link(
+            account_id=self.cfg.account_id,
+            bot_token=telegram_notify.TOKEN or os.getenv("TELEGRAM_BOT_TOKEN", ""),
+            dashboard_secret=getattr(self.cfg, "dashboard_secret", None) or None,
+            public_url=getattr(self.cfg, "dashboard_public_url", None) or None,
+        )
+        if not url:
+            telegram_notify.notify(
+                "🌐 *DASHBOARD WEB*\n━━━━━━━━━━━━━━━\n"
+                "URL publik belum tersedia (`DASHBOARD_PUBLIC_URL` atau "
+                "`RAILWAY_PUBLIC_DOMAIN` kosong).\n"
+                "Aktifkan Public Networking di Railway (target port 8080 / "
+                "$PORT) atau set `DASHBOARD_PUBLIC_URL`.")
+            return
+        telegram_notify.notify(
+            "⚡ *KILLUA BLITZ — LINK LOGIN DASHBOARD*\n━━━━━━━━━━━━━━━\n"
+            "Link ini berlaku *10 menit* (hanya-baca / read-only):\n"
+            f"{url}\n\n"
+            "🔒 Jangan bagikan link ini ke siapa pun.")
+
     def _set_wallpaper(self, file_id) -> None:
         data = telegram_notify.download_file(file_id) if file_id else None
         if not data:
@@ -1986,6 +2050,13 @@ class Bot:
         events_ws.start()
         threading.Thread(target=self._telegram_loop, daemon=True,
                          name="telegram-commands").start()
+        if getattr(self.cfg, "dashboard_enabled", True):
+            try:
+                import dashboard
+                self._dashboard_server, _ = dashboard.start_dashboard_thread(
+                    self, port=getattr(self.cfg, "dashboard_port", None))
+            except Exception as e:
+                log.warning("Dashboard startup skipped: %s", e)
         log.info("WebSocket threads started; entering main loop")
         try:
             while not self._stop.is_set():
@@ -2002,6 +2073,12 @@ class Bot:
         finally:
             ticks_ws.stop()
             events_ws.stop()
+            if getattr(self, "_dashboard_server", None) is not None:
+                try:
+                    import dashboard
+                    dashboard.stop_dashboard_server(self._dashboard_server)
+                except Exception:
+                    pass
             log.info("Bot stopped")
 
     def stop(self) -> None:
