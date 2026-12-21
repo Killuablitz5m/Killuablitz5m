@@ -62,12 +62,12 @@ def test_normal_weekday_single_request():
 
         def get_candles(self, sym, tf, start, to_dt=None, price_type=None):
             Normal.calls += 1
-            return candles(to_dt, 305)
+            return candles(to_dt, 905)
 
     b = make_bot(Normal())
     b._bootstrap()
-    assert len(b.bars) >= 300 and Normal.calls == 1
-    print("PASS normal bootstrap unchanged (one request)")
+    assert len(b.bars) >= 900 and Normal.calls == 1
+    print("PASS normal bootstrap 900 bars (one request)")
 
 
 def test_stale_truncated_response_rejected():

@@ -33,7 +33,7 @@ def test_config_gacor_stabil():
            (30, 5, 5, 0.5, 10, 0.4, 0.5, 1.25)
     assert CFG.fractal_sl_atr_mult == 2.0 and CFG.fractal_tp_rr == 2.0
     assert CFG.fractal_time_stop_bars == 48
-    assert BotConfig().strategy_name == "ema_smc_fractal"
+    assert BotConfig().strategy_name == "ema_smc_fractal_adaptif"
     assert BotConfig().strategy.fixed_lot == 0.1
     assert BotConfig().strategy.max_spread_usd == 0.60
     print("PASS gacor stabil config + default strategy/lot/spread")
@@ -80,6 +80,7 @@ def test_telegram_fractal():
 
 def test_bot_scan_opens_fractal_and_ts():
     b = Bot.__new__(Bot); b.cfg = BotConfig(); b.cfg.dry_run = False
+    b.cfg.strategy_name = "ema_smc_fractal"  # revert path under test
     b.position = None; b.trades_today = 0; b.trades_day = T0.date()
     b.point_digits = 2; b.tz = WIB; b.cur = None
     b.last_bar_time = None; b.last_exit_bar = None

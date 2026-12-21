@@ -115,6 +115,42 @@ class StrategyConfig:
     fractal_sl_atr_mult: float = 2.0   # Fractal SL = 2 x ATR12 (= 1R)
     fractal_tp_rr: float = 2.0         # Fractal TP = 2R - $0.50 offset
     fractal_time_stop_bars: int = 48
+    # --- Gacor Stabil Adaptif Bebas (user switch 2026-12-22) ---
+    # Backtest: ema_smc_fractal_adaptif_bebas_2026-12-22.py modes.gacor_stabil
+    # combined +7,033/DD-260/n178, TV sebulan +3,090/DD-206/n84 (lot 0.10,
+    # spread 3.5 USC/trade). Code defaults ONLY, no Railway Variables.
+    adaptif_ema_fast: int = 21
+    adaptif_ema_slow: int = 55
+    adaptif_ema_filter: int = 200       # BUY close>EMA200, SELL close<EMA200
+    adaptif_ema_atr_period: int = 14
+    adaptif_ema_sl_atr_mult: float = 3.0
+    adaptif_ema_tp_rr: float = 1.0
+    adaptif_ema_time_stop_bars: int = 0
+    adaptif_smc_swing: int = 10
+    adaptif_smc_atr_period: int = 14
+    adaptif_smc_sl_atr_mult: float = 2.0
+    adaptif_smc_tp_rr: float = 4.0
+    adaptif_smc_time_stop_bars: int = 96
+    adaptif_fractal_length: int = 20
+    adaptif_fractal_dim_smooth: int = 5
+    adaptif_fractal_drift_lb: int = 20
+    adaptif_fractal_disp_w: float = 0.5
+    adaptif_fractal_press_smooth: int = 3
+    adaptif_fractal_base_thr: float = 0.4
+    adaptif_fractal_protection: float = 0.5
+    adaptif_fractal_impulse_atr: float = 1.25
+    adaptif_fractal_atr_period: int = 14  # drift/disp normalisation
+    adaptif_fractal_exit_atr_period: int = 12
+    adaptif_fractal_sl_atr_mult: float = 3.0
+    adaptif_fractal_tp_rr: float = 4.0
+    adaptif_fractal_time_stop_bars: int = 48
+    adaptif_tp_offset_usd: float = 0.50
+    adaptif_min_history_bars: int = 261  # backtest signals start bar 260
+    # Regime gate thresholds (adaptif_regime_2026-12-22.py Feat)
+    adaptif_brutal_atr_ratio: float = 1.6    # ATR14/SMA100(ATR14) >=
+    adaptif_compression_width_ratio: float = 0.75  # width20/SMA50 <=
+    adaptif_trend_adx_min: float = 20.0
+    adaptif_trend_slope_min: float = 0.3     # |EMA200 slope20|/ATR14 >=
 
 
 @dataclass
@@ -134,6 +170,8 @@ class Signal:
     step_lock: bool = False   # agent_ws only; ema_smc/snr_vwap native TP/SL
     atr_period: int = 14      # ATR length behind sig.atr (ema_smc: 12)
     tp_offset_usd: float = 0.0  # TP shortened by this (ema_smc: 0.50)
+    regime: str = ""            # adaptif gate regime at signal bar
+    lock_style: str = ""        # "" none | "r" step-lock | "ibnu" $-levels
 
 
 # ---------------------------------------------------------------------------
@@ -788,7 +826,8 @@ def atr_series(bars: list[Candle], period: int = 14) -> list[float]:
     return out
 
 
-def fractal_drift_series(bars: list[Candle], cfg: StrategyConfig) -> dict:
+def fractal_drift_series(bars: list[Candle], cfg: StrategyConfig,
+                         params: dict | None = None) -> dict:
     """Dimension/trendline/pressure/regime/flip-side per bar (rebuild).
 
     D = log2((r1+r2)/full)+1 clamped 1..2 (halves vs full range),
@@ -800,6 +839,9 @@ def fractal_drift_series(bars: list[Candle], cfg: StrategyConfig) -> dict:
     side of trendline, or impulse close beyond trendline +-impulse*ATR
     breaking prev high/low. Initial regime from pressure sign, no flip."""
     n = len(bars)
+    if params:  # adaptif scout reuses the same rebuild with own params
+        from dataclasses import replace as _replace
+        cfg = _replace(cfg, **params)
     length, half = cfg.fractal_length, cfg.fractal_length // 2
     dim = [1.5] * n
     for i in range(length - 1, n):
@@ -853,10 +895,14 @@ def fractal_drift_series(bars: list[Candle], cfg: StrategyConfig) -> dict:
             "regime": regime, "flips": flips, "atr14": atr}
 
 
-def fractal_signal(bars: list[Candle], cfg: StrategyConfig):
+def fractal_signal(bars: list[Candle], cfg: StrategyConfig,
+                   params: dict | None = None):
     """(flip_side, regime, pressure, thr, dim, trendline) last bar."""
     if not bars:
         return 0, 0, 0.0, 0.0, 0.0, 0.0
+    if params:
+        from dataclasses import replace as _replace
+        cfg = _replace(cfg, **params)
     f = fractal_drift_series(bars, cfg)
     thr = cfg.fractal_base_thr * (1 + cfg.fractal_protection
                                   * max(0.0, f["dim"][-1] - 1))
@@ -928,3 +974,286 @@ def evaluate_ema_smc_fractal_signal(
         vwap=0.0, atr=atr, scout=scout, reason=reason,
         time_stop_bars=ts, atr_period=cfg.ema_smc_atr_period,
         tp_offset_usd=cfg.ema_smc_tp_offset_usd)
+
+
+# ---------------------------------------------------------------------------
+# Gacor Stabil Adaptif Bebas (user switch 2026-12-22)
+# Mirror of backtest/ema_smc_fractal_adaptif_bebas_2026-12-22.py
+# (modes.gacor_stabil) + adaptif_regime_2026-12-22.py Feat + gate routing
+# + mega_tournament make_events_lock Ibnu levels. Fractal = rebuild.
+# Scouts: EMA21/55+EMA200 filter SL3xATR14 TP1R TS0; SMC swing10
+# SL2xATR14 TP4R TS96; Fractal L20/dim5/drift20/disp0.5/press3/thr0.4/
+# prot0.5/imp1.25 +EMA200 filter SL3xATR12 TP4R TS48. All: Ibnu lock,
+# TP offset $0.50. Gate: BRUTAL all, TREND EMA+Fractal, SIDEWAYS
+# EMA+SMC, COMPRESSION none. Chief tie SMC > EMA > Fractal.
+# ---------------------------------------------------------------------------
+
+IBNU_LOCK_LEVELS = ((6.0, 5.0), (10.0, 9.0), (15.0, 14.0),
+                    (20.0, 19.0), (25.0, 24.0))
+
+
+def ibnu_lock_offset(side: int, entry: float, tp_dist: float,
+                     favourable_price: float,
+                     current_offset: float | None) -> float | None:
+    """Ibnu $-lock state machine (make_events_lock levels).
+
+    ``favourable_price`` is the exit-side price (bid buy / ask sell).
+    A level (trigger, lock) is only active when lock < tp_dist, same
+    filter as the backtest. Returns highest locked offset reached;
+    never moves backwards."""
+    if entry <= 0 or tp_dist <= 0:
+        return current_offset
+    excursion = (favourable_price - entry) * side
+    target = current_offset
+    for trigger, lock in IBNU_LOCK_LEVELS:
+        if lock < tp_dist and excursion >= trigger:
+            if target is None or lock > target:
+                target = lock
+    return target
+
+
+def adx_series(bars: list[Candle], period: int = 14) -> list[float]:
+    """ADX exactly as backtest style_grid adx_series: Wilder-smoothed
+    TR/+DM/-DM seeded with plain sums of the first ``period`` values,
+    DX averaged over the warmup then Wilder-smoothed."""
+    n = len(bars)
+    out = [0.0] * n
+    if n < 2:
+        return out
+    tr = [0.0] * n
+    pdm = [0.0] * n
+    mdm = [0.0] * n
+    for i in range(1, n):
+        up = bars[i].high - bars[i - 1].high
+        dn = bars[i - 1].low - bars[i].low
+        pdm[i] = up if up > dn and up > 0 else 0.0
+        mdm[i] = dn if dn > up and dn > 0 else 0.0
+        tr[i] = _true_range(bars[i], bars[i - 1].close)
+    p = period
+    str_ = sum(tr[1:p + 1])
+    sp = sum(pdm[1:p + 1])
+    sm = sum(mdm[1:p + 1])
+    dxs = []
+    adx = 0.0
+    for i in range(p + 1, n):
+        str_ = str_ - str_ / p + tr[i]
+        sp = sp - sp / p + pdm[i]
+        sm = sm - sm / p + mdm[i]
+        if str_ <= 0:
+            continue
+        pdi = 100 * sp / str_
+        mdi = 100 * sm / str_
+        dx = 100 * abs(pdi - mdi) / (pdi + mdi) if (pdi + mdi) > 0 else 0.0
+        dxs.append(dx)
+        if len(dxs) <= p:
+            adx = sum(dxs) / len(dxs)
+        else:
+            adx = (adx * (p - 1) + dx) / p
+        out[i] = adx
+    return out
+
+
+def _sma_partial(values: list[float], period: int) -> list[float]:
+    """SMA with partial window at the start (backtest sma_np)."""
+    out = []
+    total = 0.0
+    for i, v in enumerate(values):
+        total += v
+        if i >= period:
+            total -= values[i - period]
+        out.append(total / min(i + 1, period))
+    return out
+
+
+def regime_series(bars: list[Candle],
+                  cfg: StrategyConfig | None = None) -> list[dict]:
+    """Per-bar regime features, mirror of adaptif Feat.
+
+    BRUTAL: ATR14/SMA100(ATR14) >= 1.6. COMPRESSION: width20 (prior
+    20 bars hi-lo, excl. current) / SMA50(width20) <= 0.75. TREND:
+    ADX14 >= 20 and |EMA200 slope 20 bar|/ATR14 >= 0.3 (sign = dir).
+    Else SIDEWAYS. Priority BRUTAL > COMPRESSION > TREND > SIDEWAYS.
+    EMA200 seeded with first close, like the backtest."""
+    cfg = cfg or StrategyConfig()
+    n = len(bars)
+    if not n:
+        return []
+    closes = [b.close for b in bars]
+    atr14 = atr_series(bars, 14)
+    atr_sma = _sma_partial(atr14, 100)
+    ema200 = ema_series(closes, cfg.adaptif_ema_filter)
+    adx = adx_series(bars, 14)
+    width = [0.0] * n
+    for i in range(20, n):
+        window = bars[i - 20:i]
+        width[i] = max(b.high for b in window) - min(b.low for b in window)
+    width_sma = _sma_partial(width, 50)
+    out = []
+    for i in range(n):
+        atr_r = atr14[i] / atr_sma[i] if atr_sma[i] > 0 else 0.0
+        width_r = width[i] / width_sma[i] if width_sma[i] > 0 else 0.0
+        slope = ((ema200[i] - ema200[i - 20]) / atr14[i]
+                 if i >= 20 and atr14[i] > 0 else 0.0)
+        if atr_r >= cfg.adaptif_brutal_atr_ratio:
+            regime = "BRUTAL"
+        elif width_r <= cfg.adaptif_compression_width_ratio:
+            regime = "COMPRESSION"
+        elif adx[i] >= cfg.adaptif_trend_adx_min \
+                and abs(slope) >= cfg.adaptif_trend_slope_min:
+            regime = "TREND_UP" if slope > 0 else "TREND_DN"
+        else:
+            regime = "SIDEWAYS"
+        out.append({"regime": regime, "atr14": atr14[i], "atr_ratio": atr_r,
+                    "width_ratio": width_r, "adx": adx[i], "slope": slope,
+                    "ema200": ema200[i]})
+    return out
+
+
+# Gate routing: regime -> scouts allowed to enter (gacor stabil cfg:
+# brutal normal, trend ema_fractal, sideways ema_smc, compression block)
+ADAPTIF_ROUTING = {
+    "BRUTAL": ("ema", "smc", "fractal"),
+    "TREND_UP": ("ema", "fractal"),
+    "TREND_DN": ("ema", "fractal"),
+    "SIDEWAYS": ("ema", "smc"),
+    "COMPRESSION": (),
+}
+ADAPTIF_PRIORITY = ("smc", "ema", "fractal")  # chief tie order
+
+
+def _adaptif_fractal_params(cfg: StrategyConfig) -> dict:
+    return {
+        "fractal_length": cfg.adaptif_fractal_length,
+        "fractal_dim_smooth": cfg.adaptif_fractal_dim_smooth,
+        "fractal_drift_lb": cfg.adaptif_fractal_drift_lb,
+        "fractal_disp_w": cfg.adaptif_fractal_disp_w,
+        "fractal_press_smooth": cfg.adaptif_fractal_press_smooth,
+        "fractal_base_thr": cfg.adaptif_fractal_base_thr,
+        "fractal_protection": cfg.adaptif_fractal_protection,
+        "fractal_impulse_atr": cfg.adaptif_fractal_impulse_atr,
+        "fractal_atr_period": cfg.adaptif_fractal_atr_period,
+    }
+
+
+def adaptif_raw_sides(bars: list[Candle],
+                      cfg: StrategyConfig | None = None) -> dict:
+    """Raw + EMA200-filtered scout sides on the last bar.
+
+    EMA21/55 cross and Fractal flip carry the EMA200 filter (BUY only
+    close>EMA200, SELL only close<EMA200); SMC swing10 unfiltered.
+    Mirrors Engine.raw_signals in the bebas backtest."""
+    cfg = cfg or StrategyConfig()
+    out = {"ema_raw": 0, "ema": 0, "smc_raw": 0, "smc": 0,
+           "fractal_raw": 0, "fractal": 0,
+           "ema_fast": 0.0, "ema_slow": 0.0, "ema200": 0.0}
+    if len(bars) < 2:
+        return out
+    closes = [b.close for b in bars]
+    ef = ema_series(closes, cfg.adaptif_ema_fast)
+    es = ema_series(closes, cfg.adaptif_ema_slow)
+    e200 = ema_series(closes, cfg.adaptif_ema_filter)
+    out["ema_fast"], out["ema_slow"], out["ema200"] = ef[-1], es[-1], e200[-1]
+    if ef[-1] > es[-1] and ef[-2] <= es[-2]:
+        out["ema_raw"] = 1
+    elif ef[-1] < es[-1] and ef[-2] >= es[-2]:
+        out["ema_raw"] = -1
+    out["smc_raw"] = smc_sides(bars, cfg.adaptif_smc_swing)[-1]
+    out["smc"] = out["smc_raw"]
+    f_side, f_regime, press, thr, dim, tl = fractal_signal(
+        bars, cfg, _adaptif_fractal_params(cfg))
+    out["fractal_raw"] = f_side
+    out.update({"fractal_regime": f_regime, "fractal_pressure": press,
+                "fractal_thr": thr, "fractal_dim": dim,
+                "fractal_trendline": tl})
+    close = closes[-1]
+    for scout in ("ema", "fractal"):
+        raw = out[scout + "_raw"]
+        if raw == 1 and close > e200[-1]:
+            out[scout] = 1
+        elif raw == -1 and close < e200[-1]:
+            out[scout] = -1
+    return out
+
+
+def adaptif_diagnostics(bars: list[Candle],
+                        cfg: StrategyConfig | None = None) -> dict:
+    """Regime + gate + scout values for scan log / dashboard."""
+    cfg = cfg or StrategyConfig()
+    diag = {"history": len(bars), "regime": "SIDEWAYS", "atr14": 0.0,
+            "atr_ratio": 0.0, "width_ratio": 0.0, "adx": 0.0,
+            "slope": 0.0, "allowed": (), "blocked": ADAPTIF_PRIORITY}
+    if bars:
+        feats = regime_series(bars, cfg)
+        last = feats[-1]
+        diag.update(last)
+        allowed = ADAPTIF_ROUTING[last["regime"]]
+        diag["allowed"] = allowed
+        diag["blocked"] = tuple(s for s in ADAPTIF_PRIORITY
+                                if s not in allowed)
+    diag.update(adaptif_raw_sides(bars, cfg))
+    diag["atr"] = diag["atr14"]
+    diag["ema_side"] = diag["ema"]
+    diag["smc_side"] = diag["smc"]
+    diag["fractal_side"] = diag["fractal"]
+    return diag
+
+
+def evaluate_adaptif_signal(
+    bars: list[Candle],
+    bid: float,
+    ask: float,
+    spread_usd: float,
+    cfg: StrategyConfig | None = None,
+) -> Signal | None:
+    """Chief 1 position (caller enforces), tie SMC > EMA > Fractal,
+    regime gate routing, Ibnu lock on every scout, TP offset $0.50."""
+    cfg = cfg or StrategyConfig()
+    if len(bars) < cfg.adaptif_min_history_bars:
+        return None
+    if spread_usd > cfg.max_spread_usd:
+        return None
+    diag = adaptif_diagnostics(bars, cfg)
+    allowed = diag["allowed"]
+    chosen = None
+    for scout in ADAPTIF_PRIORITY:
+        if scout in allowed and diag[scout]:
+            chosen = scout
+            break
+    if chosen is None:
+        return None
+    side = diag[chosen]
+    if chosen == "ema":
+        atr = atr_wilder(bars, cfg.adaptif_ema_atr_period)
+        atr_period = cfg.adaptif_ema_atr_period
+        risk_mult, tp_rr = cfg.adaptif_ema_sl_atr_mult, cfg.adaptif_ema_tp_rr
+        ts, reason, level = (cfg.adaptif_ema_time_stop_bars,
+                             "ema21/55-cross+ema200", diag["ema_fast"])
+    elif chosen == "smc":
+        atr = atr_wilder(bars, cfg.adaptif_smc_atr_period)
+        atr_period = cfg.adaptif_smc_atr_period
+        risk_mult, tp_rr = cfg.adaptif_smc_sl_atr_mult, cfg.adaptif_smc_tp_rr
+        ts, reason, level = (cfg.adaptif_smc_time_stop_bars,
+                             "choch-swing10", bars[-1].close)
+    else:
+        atr = atr_wilder(bars, cfg.adaptif_fractal_exit_atr_period)
+        atr_period = cfg.adaptif_fractal_exit_atr_period
+        risk_mult = cfg.adaptif_fractal_sl_atr_mult
+        tp_rr = cfg.adaptif_fractal_tp_rr
+        ts, reason, level = (cfg.adaptif_fractal_time_stop_bars,
+                             "fractal-regime-flip+ema200",
+                             diag["fractal_trendline"])
+    if not atr or atr <= 0:
+        return None
+    risk = risk_mult * atr
+    tp_dist = max(tp_rr * risk - cfg.adaptif_tp_offset_usd, 0.01)
+    entry = ask if side == 1 else bid
+    return Signal(
+        side="buy" if side == 1 else "sell",
+        entry_price=entry,
+        sl=entry - risk * side,
+        tp=entry + tp_dist * side,
+        risk=risk, level=level, sweep_depth=0.0,
+        vwap=0.0, atr=atr, scout=chosen, reason=reason,
+        time_stop_bars=ts, step_lock=True, atr_period=atr_period,
+        tp_offset_usd=cfg.adaptif_tp_offset_usd,
+        regime=diag["regime"], lock_style="ibnu")

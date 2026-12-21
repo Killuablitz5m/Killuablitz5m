@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 from strategy import (
     Candle,
     StrategyConfig,
+    adaptif_diagnostics,
     agent_diagnostics,
     atr_wilder,
     bars_since_open,
@@ -71,6 +72,7 @@ NON_TRADE_TYPES = {
 }
 
 SCOUT_KEYWORDS = (
+    ("ema21/55", "ema"),
     ("ema10/20", "ema"),
     ("ema_cross", "ema"),
     ("choch", "smc"),
@@ -1572,10 +1574,16 @@ def build_candles_and_diagnostics(
     bid = bot_state.get("last_bid")
     ask = bot_state.get("last_ask")
 
-    # Candles + EMA10/EMA20 (computed across full history so EMAs are warmed up)
+    # Candles + EMA lines (computed across full history so EMAs are
+    # warmed up). Adaptif chart shows EMA21/55, legacy EMA10/20; the
+    # payload keys stay ema10/ema20 for the existing renderer, with
+    # the real periods in diagnostics.ema_fast_period/slow_period.
+    adaptif = strat_name == "ema_smc_fractal_adaptif"
+    fast_p = scfg.adaptif_ema_fast if adaptif else scfg.ema_fast
+    slow_p = scfg.adaptif_ema_slow if adaptif else scfg.ema_slow
     closes = [b.close for b in bars]
-    ef = ema_series(closes, scfg.ema_fast) if closes else []
-    es = ema_series(closes, scfg.ema_slow) if closes else []
+    ef = ema_series(closes, fast_p) if closes else []
+    es = ema_series(closes, slow_p) if closes else []
     slice_start = max(0, len(bars) - 120)
     candle_items = []
     for i in range(slice_start, len(bars)):
@@ -1619,7 +1627,9 @@ def build_candles_and_diagnostics(
         "error": None,
         "history_bars": len(bars),
         "min_history_bars": (
-            scfg.ema_smc_min_history_bars
+            scfg.adaptif_min_history_bars
+            if strat_name == "ema_smc_fractal_adaptif"
+            else scfg.ema_smc_min_history_bars
             if strat_name in ("ema_smc", "ema_smc_fractal")
             else scfg.snr_vwap_min_history_bars
             if strat_name == "snr_vwap"
@@ -1629,6 +1639,15 @@ def build_candles_and_diagnostics(
         ),
         "ema10": ef[-1] if ef else None,
         "ema20": es[-1] if es else None,
+        "ema_fast_period": fast_p,
+        "ema_slow_period": slow_p,
+        "regime": None,
+        "gate_allowed": None,
+        "gate_blocked": None,
+        "adx14": None,
+        "atr_ratio": None,
+        "width_ratio": None,
+        "ema200": None,
         "atr12": None,
         "ema_side": None,
         "smc_side": None,
@@ -1641,7 +1660,32 @@ def build_candles_and_diagnostics(
     }
 
     try:
-        if strat_name == "ema_smc_fractal":
+        if strat_name == "ema_smc_fractal_adaptif":
+            d = adaptif_diagnostics(bars, scfg)
+            diag_data.update({
+                "available": True,
+                "ema10": d.get("ema_fast"),
+                "ema20": d.get("ema_slow"),
+                "ema200": d.get("ema200"),
+                "atr12": atr_wilder(bars, scfg.ema_smc_atr_period),
+                "atr14": d.get("atr14"),
+                "ema_side": d.get("ema_side"),
+                "smc_side": d.get("smc_side"),
+                "fractal_side": d.get("fractal_side"),
+                "fractal_regime": d.get("fractal_regime"),
+                "fractal_pressure": d.get("fractal_pressure"),
+                "fractal_thr": d.get("fractal_thr"),
+                "fractal_dim": d.get("fractal_dim"),
+                "fractal_trendline": d.get("fractal_trendline"),
+                "regime": d.get("regime"),
+                "gate_allowed": list(d.get("allowed") or ()),
+                "gate_blocked": list(d.get("blocked") or ()),
+                "adx14": d.get("adx"),
+                "atr_ratio": d.get("atr_ratio"),
+                "width_ratio": d.get("width_ratio"),
+                "slope_ema200": d.get("slope"),
+            })
+        elif strat_name == "ema_smc_fractal":
             d = ema_smc_fractal_diagnostics(bars, scfg)
             diag_data.update({
                 "available": True,
@@ -1700,6 +1744,13 @@ def build_candles_and_diagnostics(
 
 
 def _strategy_summary(strat_name: str, scfg: StrategyConfig) -> str:
+    if strat_name == "ema_smc_fractal_adaptif":
+        return (
+            f"EMA{scfg.adaptif_ema_fast}/{scfg.adaptif_ema_slow} Cross + filter EMA{scfg.adaptif_ema_filter} + "
+            f"SMC CHoCH swing{scfg.adaptif_smc_swing} + Fractal Drift len{scfg.adaptif_fractal_length} | "
+            f"Gate regime adaptif | 1 posisi | Tie SMC>EMA>Fractal | Lock Ibnu | "
+            f"TP offset -${scfg.adaptif_tp_offset_usd:.2f} | Spread cap ${scfg.max_spread_usd:.2f}"
+        )
     if strat_name == "ema_smc_fractal":
         return (
             f"EMA{scfg.ema_fast}/{scfg.ema_slow} Cross + SMC CHoCH swing{scfg.ema_smc_swing} + "

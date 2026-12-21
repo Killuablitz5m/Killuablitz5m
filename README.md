@@ -1,14 +1,25 @@
 # Exness XAU Agent EMA+SMC+Fractal Bot — Railway
 
-> `STRATEGY=ema_smc_fractal` (code default, user switch 2026-12-19)
-> runs EMA10/20 Cross (SL 2.5xATR12, TP 1.5R-$0.50, no time stop) +
-> SMC CHoCH swing5 (SL 2xATR12, TP 3R-$0.50, TS48) + Fractal Drift
-> scout3 gacor stabil REBUILD (len30 dim5 drift5 disp0.5 press10
-> thr0.4 prot0.5 impulse1.25; SL 2xATR12, TP 2R-$0.50, TS48), chief
-> 1 position, tie EMA>SMC>Fractal, same-bar re-entry BLOCKED, native
-> broker TP/SL, no step-lock, lot 0.10, spread cap $0.60. Fractal
-> source protected: rebuild, not original indicator. Revert paths:
-> `STRATEGY=ema_smc`, `snr_vwap`, `agent_ws`, `alignment`.
+> Code default (STRATEGY unset) is `ema_smc_fractal_adaptif` — Gacor
+> Stabil Adaptif Bebas (user switch 2026-12-22): EMA21/55 cross +
+> EMA200 filter (SL 3xATR14, TP 1R-$0.50, no time stop) + SMC CHoCH
+> swing10 (SL 2xATR14, TP 4R-$0.50, TS96) + Fractal Drift REBUILD
+> len20 dim5 drift20 disp0.5 press3 thr0.4 prot0.5 impulse1.25 +
+> EMA200 filter (SL 3xATR12, TP 4R-$0.50, TS48). Regime gate:
+> BRUTAL (ATR14/SMA100>=1.6) all scouts, TREND (ADX14>=20 &
+> |EMA200 slope20|/ATR14>=0.3) EMA+Fractal, SIDEWAYS EMA+SMC,
+> COMPRESSION (width20/SMA50<=0.75) block total. Chief 1 position,
+> tie SMC>EMA>Fractal, same-bar re-entry BLOCKED, Ibnu lock all
+> scouts ($6->$5 ... $25->$24, bot-managed tick + broker SL move
+> attempt), lot 0.10 final, spread cap $0.60, bootstrap 900 bars.
+> Settings are code defaults; stale FIXED_LOT/MAX_SPREAD_USD/
+> BOOTSTRAP_BARS variables are ignored for adaptif. Fractal source
+> protected: rebuild, not original indicator. Crosscheck:
+> `crosscheck_adaptif.py` reproduces combined +7,033/DD-260/n178
+> and TV-sebulan +3,090/DD-206/n84 exactly. Revert:
+> `STRATEGY=ema_smc_fractal` (previous live EMA10/20+SMC swing5+
+> Fractal len30), also `ema_smc`, `snr_vwap`, `agent_ws`,
+> `alignment`.
 > See `PREPARATION_NOTES.md` for the Monday checklist, env vars,
 > verification, and known gaps. The sweep description below is
 > historical (original EA port).

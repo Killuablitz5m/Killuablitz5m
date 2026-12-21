@@ -469,9 +469,19 @@
     $("diag-history-chip").textContent = `History: ${d.history_bars ?? bot.history_bars ?? 0} / ${d.min_history_bars ?? "—"} bar`;
 
     const regLabel = d.fractal_regime === 1 ? "BULL" : d.fractal_regime === -1 ? "BEAR" : "—";
+    const emaLabel = `EMA${d.ema_fast_period || 10} / EMA${d.ema_slow_period || 20}`;
+    const titleEl = document.querySelector(".panel-title-chart");
+    if (titleEl) titleEl.textContent = `Chart XAUUSD M5 (${emaLabel.replace(" / ", " / ")})`;
+    const legFast = document.querySelector(".legend-ema-fast");
+    if (legFast) legFast.textContent = `EMA${d.ema_fast_period || 10}`;
+    const legSlow = document.querySelector(".legend-ema-slow");
+    if (legSlow) legSlow.textContent = `EMA${d.ema_slow_period || 20}`;
     const items = [
       { k: "Strategi", v: bot.strategy_name || "—" },
-      { k: "EMA10 / EMA20", v: d.ema10 && d.ema20 ? `${fmtPrice(d.ema10)} / ${fmtPrice(d.ema20)}` : "—" },
+      ...(d.regime ? [{ k: "Regime / Gate", v: `${d.regime} — boleh ${(d.gate_allowed || []).join("+") || "TIDAK ADA"}${(d.gate_blocked || []).length ? `, blokir ${d.gate_blocked.join("+")}` : ""}` }] : []),
+      { k: emaLabel, v: d.ema10 && d.ema20 ? `${fmtPrice(d.ema10)} / ${fmtPrice(d.ema20)}` : "—" },
+      ...(d.ema200 ? [{ k: "EMA200 (filter)", v: fmtPrice(d.ema200) }] : []),
+      ...(d.adx14 !== null && d.adx14 !== undefined ? [{ k: "ADX14 / ATR ratio / Width ratio", v: `${nf2.format(d.adx14)} / ${nf2.format(d.atr_ratio || 0)} / ${nf2.format(d.width_ratio || 0)}` }] : []),
       { k: "ATR(12)", v: d.atr12 ? fmtPrice(d.atr12) : "—" },
       { k: "Sinyal EMA Cross", v: sideLabel(d.ema_side) },
       { k: "Sinyal SMC CHoCH", v: sideLabel(d.smc_side) },

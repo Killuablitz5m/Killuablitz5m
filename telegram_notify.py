@@ -59,6 +59,35 @@ def format_start(symbol, interval, lot, dry_run, account_id,
     if balance_usc is not None:
         balance_line = (f"💵 Modal: {balance_usc:,.2f} USC "
                         f"(≈ ${balance_usc / 100:,.2f})\n")
+    if strategy_name == "ema_smc_fractal_adaptif":
+        return (
+            "🥇 *XAU EMA+SMC+FRACTAL ADAPTIF BEBAS — EXNESS* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🤖 Bot online & siap tempur\n"
+            f"{mode}\n\n"
+            f"📊 Pair: {symbol}\n"
+            f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+            "⚙️ Strategi: Gacor Stabil Adaptif Bebas — gate regime "
+            "(BRUTAL semua scout, TREND EMA+Fractal, SIDEWAYS "
+            "EMA+SMC, COMPRESSION block total), 1 posisi, "
+            "tie SMC>EMA>Fractal\n"
+            f"📦 Lot: {lot} (fixed)\n"
+            f"🏦 Akun: {account_id} (Exness platform)\n"
+            f"{balance_line}"
+            "🎯 EMA21/55+filter EMA200: TP 1R-$0.50 / SL 3xATR14 / "
+            "tanpa time stop\n"
+            "🎯 SMC swing10: TP 4R-$0.50 / SL 2xATR14 / time stop "
+            "96 bar\n"
+            "🎯 FRACTAL len20+filter EMA200: TP 4R-$0.50 / "
+            "SL 3xATR12 / time stop 48 bar\n"
+            "🔒 Lock Ibnu semua scout: +$6 kunci +$5, +$10→+$9, "
+            "+$15→+$14, +$20→+$19, +$25→+$24 (bot-managed, SL "
+            "broker digeser bila bisa)\n\n"
+            "👀 Menunggu sinyal scout…\n"
+            "⌨️ Command: /status /posisi /saldo /pnl /kalender "
+            "/chart /wallpaper\n"
+            f"🕐 {_now_wib()}"
+        )
     if strategy_name == "ema_smc_fractal":
         return (
             "🥇 *XAU AGENT EMA+SMC+FRACTAL — EXNESS* 🥇\n"
@@ -167,27 +196,39 @@ def _format_agent_entry(sig, lot, symbol, interval) -> str:
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
     side = "BUY 📈" if is_buy else "SELL 📉"
-    scout = {"wyckoff": "Wyckoff", "smc": "SMC CHoCH",
+    adaptif = getattr(sig, "lock_style", "") == "ibnu"
+    scout = {"wyckoff": "Wyckoff",
+             "smc": "SMC CHoCH swing10" if adaptif else "SMC CHoCH",
              "snr": "SNR Breakout", "vwap": "VWAP Reclaim",
-             "ema": "EMA10/20 Cross",
+             "ema": "EMA21/55 Cross" if adaptif else "EMA10/20 Cross",
              "fractal": "Fractal Drift"}.get(
                  sig.scout, sig.scout)
     tp_dist = abs(sig.tp - sig.entry_price)
     ts = (f"{sig.time_stop_bars} bar" if sig.time_stop_bars
           else "tanpa time stop")
-    title = ("XAU AGENT EMA+SMC+FRACTAL" if sig.scout == "fractal"
+    title = ("XAU ADAPTIF BEBAS" if adaptif
+             else "XAU AGENT EMA+SMC+FRACTAL" if sig.scout == "fractal"
              else "XAU AGENT EMA+SMC" if sig.scout == "ema"
              or (sig.scout == "smc" and not getattr(sig, "step_lock", False))
              else "XAU AGENT SNR+VWAP" if sig.scout in ("snr", "vwap")
              else "XAU AGENT W+S")
     rr = tp_dist / sig.risk if sig.risk else 0
-    lock_line = ("🔒 Step-lock: +1R → breakeven, +1,5R → kunci +0,5R\n"
-                 if getattr(sig, "step_lock", False) else "")
+    if adaptif:
+        lock_line = ("🔒 Lock Ibnu: +$6→kunci +$5, +$10→+$9, "
+                     "+$15→+$14, +$20→+$19, +$25→+$24 "
+                     "(yang lock-nya < jarak TP)\n")
+    elif getattr(sig, "step_lock", False):
+        lock_line = "🔒 Step-lock: +1R → breakeven, +1,5R → kunci +0,5R\n"
+    else:
+        lock_line = ""
+    regime_line = (f"🌡️ Regime: {sig.regime}\n"
+                   if getattr(sig, "regime", "") else "")
     return (
         f"🥇 *{title} — ENTRY* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"{emoji} *{side}  {symbol}*\n"
         f"🕵️ Scout: {scout} ({sig.reason})\n"
+        f"{regime_line}"
         f"⏱️ TF: {interval}m  |  🕐 {_now_wib()}\n\n"
         "💰 *ENTRY*\n"
         f"• Harga: ${sig.entry_price:,.2f}\n"
@@ -208,7 +249,7 @@ def _format_agent_entry(sig, lot, symbol, interval) -> str:
 
 
 def format_lock(symbol, side, scout, locked_offset, lock_price,
-                broker_confirmed) -> str:
+                broker_confirmed, regime=None) -> str:
     label = ("breakeven" if locked_offset == 0
              else f"+{locked_offset:.2f} terkunci")
     how = ("SL broker digeser" if broker_confirmed
@@ -216,7 +257,8 @@ def format_lock(symbol, side, scout, locked_offset, lock_price,
     return (
         "🔒 *STEP-LOCK AKTIF* 🔒\n"
         "━━━━━━━━━━━━━━━\n"
-        f"📊 {symbol} {(side or '').upper()}  |  Scout: {scout}\n"
+        f"📊 {symbol} {(side or '').upper()}  |  Scout: {scout}"
+        + (f"  |  Regime: {regime}" if regime else "") + "\n"
         f"• Lock: {label} di ${lock_price:,.2f}\n"
         f"• {how}\n"
         f"🕐 {_now_wib()}"
@@ -231,6 +273,26 @@ def format_adopted_unknown(symbol, side, entry, sl, tp) -> str:
         "Posisi ini bukan dibuka bot agent (atau state-nya hilang), "
         "jadi step-lock & time stop TIDAK dijalankan. "
         "TP/SL broker dibiarkan apa adanya.\n"
+        + (f"🎯 TP broker: ${float(tp):,.2f}\n" if tp else "")
+        + (f"🛑 SL broker: ${float(sl):,.2f}\n" if sl else "")
+        + f"🕐 {_now_wib()}"
+    )
+
+
+def format_adopted_reconstructed(symbol, side, entry, sl, tp,
+                                 locked_offset) -> str:
+    return (
+        "♻️ *POSISI ADOPSI — LOCK DIREKONSTRUKSI* ♻️\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📊 {symbol} {(side or '').upper()} @ ${float(entry or 0):,.2f}\n"
+        "State bot hilang (redeploy), tapi comment broker membuktikan "
+        "ini posisi adaptif kita. Lock Ibnu dibangun ulang dari "
+        "entry + high/low bar sejak entry.\n"
+        + (f"🔒 Lock aktif: +${locked_offset:.2f}\n"
+           if locked_offset is not None else
+           "🔒 Lock belum aktif\n")
+        + "⏳ Time stop OFF (scout tidak diketahui); SL/TP broker "
+        "tetap jalan.\n"
         + (f"🎯 TP broker: ${float(tp):,.2f}\n" if tp else "")
         + (f"🛑 SL broker: ${float(sl):,.2f}\n" if sl else "")
         + f"🕐 {_now_wib()}"
@@ -274,7 +336,8 @@ def format_entry(sig, lot, symbol, interval) -> str:
 
 def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
                  kind=None, side=None, entry=None, exit_price=None,
-                 lot=None, estimated=False) -> str:
+                 lot=None, estimated=False, scout=None,
+                 regime=None) -> str:
     """kind: 'tp' | 'sl' | 'time' | None (generic close)."""
     titles = {
         "tp": "🎯 *KENA TP* 🎯",
@@ -287,6 +350,9 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
              f"📊 {symbol}" + (f" {(side or '').upper()}" if side else "")
              + (f"  |  Lot {lot}" if lot else ""),
              f"📌 Alasan: {reason}"]
+    if scout and scout != "unknown":
+        lines.append(f"🕵️ Scout: {scout}"
+                     + (f"  |  🌡️ Regime: {regime}" if regime else ""))
     if entry:
         lines.append(f"• Entry: ${float(entry):,.2f}"
                      + (f"  →  Exit: ${float(exit_price):,.2f}"
@@ -345,7 +411,7 @@ def format_status(*, symbol, interval, lot, dry_run, bid, ask,
 def format_position(*, symbol, side, entry, lot, tp, sl, price_now,
                     floating_usc, bars_open, time_stop_bars,
                     scout=None, locked_offset=None,
-                    agent_managed=True) -> str:
+                    agent_managed=True, regime=None) -> str:
     emoji = "🟢" if side == "buy" else "🔴"
     float_line = (f"• Floating PnL: {floating_usc:+,.2f} USC "
                   f"(≈ ${floating_usc / 100:+,.2f})\n"
@@ -360,6 +426,7 @@ def format_position(*, symbol, side, entry, lot, tp, sl, price_now,
         + (f"🎯 TP: ${float(tp):,.2f}\n" if tp else "")
         + (f"🛑 SL: ${float(sl):,.2f}\n" if sl else "")
         + (f"🕵️ Scout: {scout}\n" if scout else "")
+        + (f"🌡️ Regime entry: {regime}\n" if regime else "")
         + ("⚠️ Posisi adopsi tidak dikenal — step-lock/time stop off\n"
            if not agent_managed else "")
         + (f"🔒 Lock aktif: "
