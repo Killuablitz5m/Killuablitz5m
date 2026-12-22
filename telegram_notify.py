@@ -59,6 +59,35 @@ def format_start(symbol, interval, lot, dry_run, account_id,
     if balance_usc is not None:
         balance_line = (f"💵 Modal: {balance_usc:,.2f} USC "
                         f"(≈ ${balance_usc / 100:,.2f})\n")
+    if strategy_name == "juara6000":
+        return (
+            "🥇 *XAU JUARA6000 — EXNESS* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🤖 Bot online & siap tempur\n"
+            f"{mode}\n\n"
+            f"📊 Pair: {symbol}\n"
+            f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+            "⚙️ Strategi: Juara tantangan 6.000 realistis — "
+            "AwesomeOsc + KeltnerBO + RangeBreakout + VPValueArea, "
+            "gate regime adaptif, 1 posisi, tie AO>Keltner>Range>VP\n"
+            f"📦 Lot: {lot} (fixed)\n"
+            f"🏦 Akun: {account_id} (Exness platform)\n"
+            f"{balance_line}"
+            "🎯 AO: TP 4R-$0.50 / SL 2xATR14 / TS 96, TREND+BRUTAL\n"
+            "🎯 KeltnerBO: TP 2R-$0.50 / SL 2.5xATR14 / TS 48, "
+            "semua kecuali COMPRESSION\n"
+            "🎯 RangeBreakout: TP 4R-$0.50 / SL 2.5xATR14 / TS 48, "
+            "SIDEWAYS+BRUTAL\n"
+            "🎯 VPValueArea: TP 3R-$0.50 / SL 2.5xATR14 / TS 96, "
+            "SIDEWAYS+BRUTAL\n"
+            "🔒 Lock tick ibnu_super +$2→+$1 … +$18→+$15 "
+            "(Keltner ibnu_kecil +$3→+$2 … +$15→+$14), "
+            "bot-managed, SL broker digeser bila bisa\n\n"
+            "👀 Menunggu sinyal scout…\n"
+            "⌨️ Command: /status /posisi /saldo /pnl /kalender "
+            "/chart /wallpaper\n"
+            f"🕐 {_now_wib()}"
+        )
     if strategy_name == "ema_smc_fractal_adaptif":
         return (
             "🥇 *XAU EMA+SMC+FRACTAL ADAPTIF BEBAS — EXNESS* 🥇\n"
@@ -197,23 +226,34 @@ def _format_agent_entry(sig, lot, symbol, interval) -> str:
     emoji = "🟢" if is_buy else "🔴"
     side = "BUY 📈" if is_buy else "SELL 📉"
     adaptif = getattr(sig, "lock_style", "") == "ibnu"
+    juara = getattr(sig, "lock_style", "") in ("ibnu_super", "ibnu_kecil")
     scout = {"wyckoff": "Wyckoff",
              "smc": "SMC CHoCH swing10" if adaptif else "SMC CHoCH",
              "snr": "SNR Breakout", "vwap": "VWAP Reclaim",
              "ema": "EMA21/55 Cross" if adaptif else "EMA10/20 Cross",
-             "fractal": "Fractal Drift"}.get(
+             "fractal": "Fractal Drift",
+             "awesomeosc": "AwesomeOsc AO zero",
+             "keltnerbo": "KeltnerBO KC20x2",
+             "rangebreakout": "RangeBreakout N30",
+             "vpvaluearea": "VPValueArea POC200"}.get(
                  sig.scout, sig.scout)
     tp_dist = abs(sig.tp - sig.entry_price)
     ts = (f"{sig.time_stop_bars} bar" if sig.time_stop_bars
           else "tanpa time stop")
-    title = ("XAU ADAPTIF BEBAS" if adaptif
+    title = ("XAU JUARA6000" if juara
+             else "XAU ADAPTIF BEBAS" if adaptif
              else "XAU AGENT EMA+SMC+FRACTAL" if sig.scout == "fractal"
              else "XAU AGENT EMA+SMC" if sig.scout == "ema"
              or (sig.scout == "smc" and not getattr(sig, "step_lock", False))
              else "XAU AGENT SNR+VWAP" if sig.scout in ("snr", "vwap")
              else "XAU AGENT W+S")
     rr = tp_dist / sig.risk if sig.risk else 0
-    if adaptif:
+    if juara:
+        lock_line = ("🔒 Lock ibnu_super: +$2→+$1, +$3→+$2, "
+                     "+$4→+$3, +$6→+$5, +$8→+$7, +$12→+$10, "
+                     "+$18→+$15 (Keltner ibnu_kecil +$3→+$2 … "
+                     "+$15→+$14; yang lock-nya < jarak TP)\n")
+    elif adaptif:
         lock_line = ("🔒 Lock Ibnu: +$6→kunci +$5, +$10→+$9, "
                      "+$15→+$14, +$20→+$19, +$25→+$24 "
                      "(yang lock-nya < jarak TP)\n")

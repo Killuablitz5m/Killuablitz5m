@@ -41,6 +41,9 @@ from strategy import (
     ema_smc_fractal_diagnostics,
     snr_vwap_diagnostics,
 )
+from juara_strategy import juara_diagnostics
+
+_JUARA_DIAG_CACHE = {}
 
 log = logging.getLogger("xau-sweep.dashboard")
 
@@ -1627,7 +1630,8 @@ def build_candles_and_diagnostics(
         "error": None,
         "history_bars": len(bars),
         "min_history_bars": (
-            scfg.adaptif_min_history_bars
+            261 if strat_name == "juara6000"
+            else scfg.adaptif_min_history_bars
             if strat_name == "ema_smc_fractal_adaptif"
             else scfg.ema_smc_min_history_bars
             if strat_name in ("ema_smc", "ema_smc_fractal")
@@ -1660,7 +1664,29 @@ def build_candles_and_diagnostics(
     }
 
     try:
-        if strat_name == "ema_smc_fractal_adaptif":
+        if strat_name == "juara6000":
+            key = (len(bars), bars[-1].time if bars else None)
+            if _JUARA_DIAG_CACHE.get("key") != key:
+                _JUARA_DIAG_CACHE["key"] = key
+                _JUARA_DIAG_CACHE["diag"] = juara_diagnostics(bars, scfg)
+            d = _JUARA_DIAG_CACHE["diag"]
+            diag_data.update({
+                "available": True,
+                "ema200": d.get("ema200"),
+                "atr14": d.get("atr14"),
+                "regime": d.get("regime"),
+                "gate_allowed": list(d.get("allowed") or ()),
+                "gate_blocked": list(d.get("blocked") or ()),
+                "adx14": d.get("adx"),
+                "atr_ratio": d.get("atr_ratio"),
+                "width_ratio": d.get("width_ratio"),
+                "slope_ema200": d.get("slope"),
+                "awesomeosc_side": d.get("awesomeosc"),
+                "keltnerbo_side": d.get("keltnerbo"),
+                "rangebreakout_side": d.get("rangebreakout"),
+                "vpvaluearea_side": d.get("vpvaluearea"),
+            })
+        elif strat_name == "ema_smc_fractal_adaptif":
             d = adaptif_diagnostics(bars, scfg)
             diag_data.update({
                 "available": True,
@@ -1744,6 +1770,13 @@ def build_candles_and_diagnostics(
 
 
 def _strategy_summary(strat_name: str, scfg: StrategyConfig) -> str:
+    if strat_name == "juara6000":
+        return (
+            "AwesomeOsc + KeltnerBO + RangeBreakout + VPValueArea | "
+            "Gate regime adaptif | 1 posisi | Tie AO>Keltner>Range>VP | "
+            "Lock tick ibnu_super/ibnu_kecil | TP offset -$0.50 | "
+            f"Spread cap ${scfg.max_spread_usd:.2f}"
+        )
     if strat_name == "ema_smc_fractal_adaptif":
         return (
             f"EMA{scfg.adaptif_ema_fast}/{scfg.adaptif_ema_slow} Cross + filter EMA{scfg.adaptif_ema_filter} + "

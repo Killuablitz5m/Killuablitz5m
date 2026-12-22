@@ -149,7 +149,7 @@ def test_history_and_spread_gates():
 def make_bot(position=None):
     b = Bot.__new__(Bot)
     b.cfg = BotConfig()
-    assert b.cfg.strategy_name == "ema_smc_fractal_adaptif"  # live default
+    assert b.cfg.strategy_name == "juara6000"  # live default
     b.cfg.strategy_name = "ema_smc_fractal"  # revert path under test
     b.cfg.dry_run = False
     b.position = position
@@ -182,7 +182,7 @@ def ema_pos(**kw):
 
 def test_default_strategy_and_fixed_lot():
     cfg = BotConfig()
-    assert cfg.strategy_name == "ema_smc_fractal_adaptif"
+    assert cfg.strategy_name == "juara6000"
     assert cfg.strategy.fixed_lot == 0.1
     assert cfg.strategy.max_spread_usd == 0.60
     old = os.environ.get("FIXED_LOT")
@@ -194,7 +194,7 @@ def test_default_strategy_and_fixed_lot():
             del os.environ["FIXED_LOT"]
         else:
             os.environ["FIXED_LOT"] = old
-    print("PASS default STRATEGY=ema_smc_fractal_adaptif, FIXED_LOT env read (adaptif override at startup)")
+    print("PASS default STRATEGY=juara6000, FIXED_LOT env read (adaptif override at startup)")
 
 
 def test_one_position_blocks_new_signal():
@@ -361,7 +361,7 @@ def test_exit_observed_persists_and_blocks_after_restart():
                 finally:
                     bot_mod.ExnessClient = real_client
                 assert b2.last_exit_bar == sig_time, b2.last_exit_bar
-                assert b2.cfg.strategy_name == "ema_smc_fractal_adaptif"
+                assert b2.cfg.strategy_name == "juara6000"
                 b2.cfg.strategy_name = "ema_smc_fractal"
                 b2.tz = WIB
                 b2.cur = None

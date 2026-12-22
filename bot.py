@@ -49,6 +49,8 @@ from strategy import (Candle, Signal, StrategyConfig, adaptif_diagnostics,
                       step_lock_offset)
 import chart_card
 import telegram_notify
+from juara_strategy import (JUARA_SCOUTS, evaluate_juara_signal,
+                            juara_diagnostics, lock_offset as juara_lock_offset)
 
 log = logging.getLogger("xau-sweep.bot")
 
@@ -59,6 +61,10 @@ BOT_COMMENT = "xau-agent-ema-smc-fractal-v1"
 # _tracked_position). Without the comment match we never guess.
 BOT_COMMENT_ADAPTIF = "xau-agent-ema-smc-fractal-adaptif-v1"
 ADAPTIF_STRATEGY = "ema_smc_fractal_adaptif"
+JUARA_STRATEGY = "juara6000"
+BOT_COMMENT_JUARA_PREFIX = "xau-juara6000-"
+JUARA_SCOUT_NAMES = tuple(s[0] for s in JUARA_SCOUTS)
+JUARA_LOCK_BY_SCOUT = {s[0]: s[5] for s in JUARA_SCOUTS}
 # Agent position state (scout/R/lock) persisted next to the process so
 # a restart can resume step-lock on OUR position. A Railway redeploy
 # resets the container filesystem; then the position is adopted as
@@ -109,11 +115,11 @@ class BotConfig:
         default_factory=lambda: os.getenv("DASHBOARD_PUBLIC_URL", ""))
     dashboard_secret: str = field(
         default_factory=lambda: os.getenv("DASHBOARD_SECRET", ""))
-    # ema_smc_fractal_adaptif (default, gacor stabil adaptif bebas,
-    # user switch 2026-12-22) | ema_smc_fractal (revert) | ema_smc |
-    # snr_vwap | agent_ws | alignment
+    # juara6000 (default, juara tantangan 6.000 realistis, user
+    # switch order 2026-12-23) | ema_smc_fractal_adaptif (revert) |
+    # ema_smc_fractal | ema_smc | snr_vwap | agent_ws | alignment
     strategy_name: str = field(default_factory=lambda: os.getenv(
-        "STRATEGY", "ema_smc_fractal_adaptif").strip().lower())
+        "STRATEGY", "juara6000").strip().lower())
     strategy: StrategyConfig = field(default_factory=lambda: StrategyConfig(
         round_step=_env_float("ROUND_STEP", 5.0),
         sweep_min=_env_float("SWEEP_MIN", 0.15),
@@ -271,13 +277,15 @@ class Bot:
     # -- startup -------------------------------------------------------------
     def startup(self) -> None:
         cfg = self.cfg
-        if cfg.strategy_name not in ("ema_smc_fractal_adaptif",
+        if cfg.strategy_name not in ("juara6000",
+                                     "ema_smc_fractal_adaptif",
                                      "ema_smc_fractal", "ema_smc",
                                      "snr_vwap", "agent_ws", "alignment"):
-            log.warning("STRATEGY=%r tidak dikenal; pakai "
-                        "ema_smc_fractal_adaptif", cfg.strategy_name)
-            cfg.strategy_name = "ema_smc_fractal_adaptif"
-        if cfg.strategy_name == "ema_smc_fractal_adaptif":
+            log.warning("STRATEGY=%r tidak dikenal; pakai juara6000",
+                        cfg.strategy_name)
+            cfg.strategy_name = "juara6000"
+        if cfg.strategy_name in ("juara6000",
+                                 "ema_smc_fractal_adaptif"):
             # Setting inti dari code defaults, BUKAN Railway Variables:
             # variabel lama yang nyangkut tidak boleh diam-diam
             # mengubah lot/spread cap/history strategi ini.
@@ -342,6 +350,23 @@ class Bot:
                 s.adaptif_compression_width_ratio,
                 s.adaptif_trend_adx_min, s.adaptif_trend_slope_min,
                 s.fixed_lot)
+        if cfg.strategy_name == "juara6000":
+            log.info(
+                "Agent gates JUARA6000: history>=261 bars (bootstrap "
+                "target %d), spread<=$%.2f, 1 posisi, re-entry diblokir "
+                "di bar exit yang sama, tie AWESOMEOSC>KELTNERBO>"
+                "RANGEBREAKOUT>VPVALUEAREA, confluence3 (family lain "
+                "searah bar ini/3 bar sebelumnya) untuk 3 scout pertama, "
+                "VP POC200+filter EMA200, SL/TP/TS: AO 2.0ATR14/4R/96, "
+                "Keltner 2.5/2R/48, Range 2.5/4R/48, VP 2.5/3R/96, "
+                "TP dimajukan $0.50, lock tick ibnu_super "
+                "$2->$1 $3->$2 $4->$3 $6->$5 $8->$7 $12->$10 $18->$15 "
+                "(Keltner ibnu_kecil $3->$2 $5->$4 $7->$6 $10->$9 "
+                "$15->$14; level aktif hanya lock<TP distance), gate "
+                "regime: AO TREND+BRUTAL, Keltner semua kecuali "
+                "COMPRESSION, Range+VP SIDEWAYS+BRUTAL, COMPRESSION "
+                "block total; lot final 0.10 code default",
+                cfg.bootstrap_bars, cfg.strategy.max_spread_usd)
         if cfg.strategy_name == "ema_smc_fractal":
             s = cfg.strategy
             log.info(
@@ -520,7 +545,7 @@ class Bot:
 
     def _bootstrap(self) -> None:
         cfg = self.cfg
-        adaptif = cfg.strategy_name == "ema_smc_fractal_adaptif"
+        adaptif = cfg.strategy_name in ("juara6000", "ema_smc_fractal_adaptif")
         cap = max(1, getattr(self, "_max_candles", 300))
         # Adaptif needs a long warmup (EMA200 seeded on first close,
         # SMA100(ATR14), SMA50(width20), ADX14): target 900 bars
@@ -620,7 +645,8 @@ class Bot:
             except ExnessApiError as e:
                 log.warning("Bootstrap freshness top-up failed (%s)", e)
         self.bars = bars[-1500:]
-        need = (self.cfg.strategy.adaptif_min_history_bars
+        need = (261 if self.cfg.strategy_name == "juara6000"
+                else self.cfg.strategy.adaptif_min_history_bars
                 if adaptif
                 else self.cfg.strategy.ema_smc_min_history_bars
                 if self.cfg.strategy_name in ("ema_smc", "ema_smc_fractal")
@@ -821,7 +847,8 @@ class Bot:
             "atr": None,
         }
         saved = self._load_position_state()
-        own_scouts = {"ema_smc_fractal_adaptif": ("ema", "smc", "fractal"),
+        own_scouts = {"juara6000": JUARA_SCOUT_NAMES,
+                      "ema_smc_fractal_adaptif": ("ema", "smc", "fractal"),
                       "ema_smc_fractal": ("ema", "smc", "fractal"),
                       "ema_smc": ("ema", "smc"),
                       "snr_vwap": ("snr", "vwap"),
@@ -845,13 +872,12 @@ class Bot:
                      pos_id, tracked["scout"], tracked["risk"],
                      tracked["locked_offset"])
         if tracked["agent_managed"] \
-                and tracked.get("lock_style") == "ibnu":
+                and str(tracked.get("lock_style") or "").startswith("ibnu"):
             # Excursion while the bot was down is in the bootstrap
             # bars: never resume with a lock lower than the market
             # already earned since entry.
             self._reconstruct_ibnu_lock(tracked)
         elif (not tracked["agent_managed"]
-                and self.cfg.strategy_name == "ema_smc_fractal_adaptif"
                 and str(pos.get("comment") or "") == BOT_COMMENT_ADAPTIF
                 and tracked["tp"] and tracked["open_price"] > 0):
             # State file lost (Railway redeploy) but the broker
@@ -877,6 +903,33 @@ class Bot:
                 tracked.get("fav_max") or 0.0,
                 tracked.get("locked_offset"), tracked.get("tp"),
                 tracked.get("sl"))
+        elif (not tracked["agent_managed"]
+                and str(pos.get("comment") or "").startswith(
+                    BOT_COMMENT_JUARA_PREFIX)
+                and tracked["tp"] and tracked["open_price"] > 0):
+            # Juara comment encodes scout -> lock style recoverable;
+            # time stop stays off (entry bar/scout TS not provable).
+            comment = str(pos.get("comment") or "")
+            scout = comment[len(BOT_COMMENT_JUARA_PREFIX):].split("-")[0]
+            if scout in JUARA_LOCK_BY_SCOUT:
+                tracked.update({
+                    "scout": scout,
+                    "reason": "adopted-reconstructed",
+                    "step_lock": True,
+                    "lock_style": JUARA_LOCK_BY_SCOUT[scout],
+                    "agent_managed": True,
+                    "reconstructed": True,
+                })
+                self._reconstruct_ibnu_lock(tracked)
+                log.warning(
+                    "Reconstructed juara6000 position %s %s @ %s "
+                    "scout=%s lock=%s fav_max=%.2f lock_offset=%s, "
+                    "time stop OFF, broker TP=%s SL=%s",
+                    pos_id, tracked["side"], tracked["open_price"],
+                    scout, tracked["lock_style"],
+                    tracked.get("fav_max") or 0.0,
+                    tracked.get("locked_offset"), tracked.get("tp"),
+                    tracked.get("sl"))
         return tracked
 
     def _reconstruct_ibnu_lock(self, tracked: dict) -> None:
@@ -897,8 +950,9 @@ class Bot:
                       else (entry - bar.low))
         tracked["fav_max"] = fav
         if tracked.get("tp_dist"):
-            tracked["locked_offset"] = ibnu_lock_offset(
-                side, entry, float(tracked["tp_dist"]),
+            style = str(tracked.get("lock_style") or "ibnu")
+            tracked["locked_offset"] = juara_lock_offset(
+                style, side, entry, float(tracked["tp_dist"]),
                 entry + fav * side, tracked.get("locked_offset"))
 
     def _announce_adopted(self) -> None:
@@ -1062,7 +1116,8 @@ class Bot:
             return int(pos.get("time_stop_bars") or 0)
         if self.cfg.strategy_name in ("agent_ws", "snr_vwap", "ema_smc",
                                       "ema_smc_fractal",
-                                      "ema_smc_fractal_adaptif"):
+                                      "ema_smc_fractal_adaptif",
+                                      "juara6000"):
             return 0  # adopted-unknown: never time-stop blindly
         return self.cfg.strategy.time_stop_bars
 
@@ -1110,6 +1165,9 @@ class Bot:
                      closed.time.strftime("%H:%M"), closed.close)
             return
         spread_usd = self.last_ask - self.last_bid
+        if self.cfg.strategy_name == "juara6000":
+            self._scan_juara(closed, new_bar_start, spread_usd)
+            return
         if self.cfg.strategy_name == "ema_smc_fractal_adaptif":
             self._scan_adaptif(closed, new_bar_start, spread_usd)
             return
@@ -1133,6 +1191,58 @@ class Bot:
             self._open_signal(sig, new_bar_start)
         else:
             self._log_alignment_scan(closed, new_bar_start, spread_usd)
+
+    def _scan_juara(self, closed: Candle, new_bar_start: datetime,
+                    spread_usd: float) -> None:
+        cfg = self.cfg.strategy
+        diag = juara_diagnostics(self.bars, cfg)
+        sig = evaluate_juara_signal(self.bars, self.last_bid,
+                                    self.last_ask, spread_usd, cfg)
+        def lab(scout):
+            raw, filt = diag[scout + "_raw"], diag[scout]
+            name = {1: "BUY", -1: "SELL", 0: "-"}[filt]
+            if raw and not filt:
+                name += "(confluence/filter)"
+            elif filt and scout in diag["blocked"]:
+                name += "(gate-block)"
+            return name
+        gate = (f"regime={diag['regime']} "
+                f"boleh={'+'.join(diag['allowed']) or 'TIDAK-ADA'} "
+                f"blokir={'+'.join(diag['blocked']) or '-'} "
+                f"atr_r={diag.get('atr_ratio', 0):.2f} "
+                f"width_r={diag.get('width_ratio', 0):.2f} "
+                f"adx={diag.get('adx', 0):.1f} "
+                f"slope={diag.get('slope', 0):+.2f}")
+        scouts = " ".join(f"{s.upper()}={lab(s)}"
+                          for s in JUARA_SCOUT_NAMES)
+        if sig is not None:
+            log.info("Scan %s C=%.2f - SINYAL scout=%s %s %s %s %s "
+                     "ATR14=%.2f R=%.2f TPoff=$0.50 TS=%d lock=%s "
+                     "spread=%.2f",
+                     closed.time.strftime("%H:%M"), closed.close,
+                     sig.scout, sig.side.upper(), sig.reason, gate,
+                     scouts, sig.atr, sig.risk, sig.time_stop_bars,
+                     sig.lock_style, spread_usd)
+            self._open_signal(sig, new_bar_start)
+            return
+        if diag["history"] < 261:
+            blocker = f"history {diag['history']}/261 bar"
+        elif spread_usd > cfg.max_spread_usd:
+            blocker = (f"spread ${spread_usd:.2f} > "
+                       f"${cfg.max_spread_usd:.2f}")
+        elif diag["regime"] == "COMPRESSION":
+            blocker = "gate COMPRESSION block total"
+        elif any(diag[s] and s in diag["blocked"]
+                 for s in JUARA_SCOUT_NAMES):
+            blocker = f"gate {diag['regime']} blokir scout sinyal"
+        elif any(diag[s + "_raw"] and not diag[s]
+                 for s in JUARA_SCOUT_NAMES):
+            blocker = "sinyal kena confluence3/filter EMA200"
+        else:
+            blocker = "nggak ada setup scout"
+        log.info("Scan %s C=%.2f - %s (%s %s spread=%.2f)",
+                 closed.time.strftime("%H:%M"), closed.close, blocker,
+                 gate, scouts, spread_usd)
 
     def _scan_adaptif(self, closed: Candle, new_bar_start: datetime,
                       spread_usd: float) -> None:
@@ -1413,14 +1523,15 @@ class Bot:
         if not pos.get("step_lock"):
             return  # native TP/SL only strategies
         style = pos.get("lock_style") or "r"
-        if style == "ibnu":
+        if style.startswith("ibnu"):
             if pos.get("scout") not in ("ema", "smc", "fractal",
-                                        "adaptif-adopted"):
+                                        "adaptif-adopted") \
+                    and pos.get("scout") not in JUARA_SCOUT_NAMES:
                 return
         elif pos.get("scout") not in ("wyckoff", "smc"):
             return
         dry = pos.get("position_id") == "dry-run"
-        if dry and style != "ibnu":
+        if dry and not style.startswith("ibnu"):
             return  # legacy dry-run: no virtual lock simulation
         side = 1 if pos.get("side") == "buy" else -1
         entry = float(pos.get("open_price") or 0)
@@ -1433,7 +1544,8 @@ class Bot:
         # Virtual exit first: enforce the active lock before
         # considering upgrades. Ibnu: always (see docstring);
         # R-lock: only when broker move could not be confirmed.
-        if (style == "ibnu" or pos.get("lock_mode") == "virtual") \
+        if (style.startswith("ibnu")
+                or pos.get("lock_mode") == "virtual") \
                 and lock_exit_hit(side, entry,
                                   pos.get("locked_offset"), exit_price):
             log.info("Lock exit (%s): scout=%s regime=%s %s "
@@ -1443,19 +1555,20 @@ class Bot:
                      pos.get("locked_offset"),
                      float(pos.get("fav_max") or 0.0))
             self._close_position(
-                f"Lock Ibnu exit +${pos.get('locked_offset'):.2f} "
+                f"Lock {style} exit +${pos.get('locked_offset'):.2f} "
                 f"scout={pos.get('scout')} "
                 f"regime={pos.get('regime') or '-'}"
-                if style == "ibnu" else "Step-lock exit (virtual)",
+                if style.startswith("ibnu")
+                else "Step-lock exit (virtual)",
                 kind="lock")
             return
-        if style == "ibnu":
+        if style.startswith("ibnu"):
             tp_dist = float(pos.get("tp_dist") or 0) or (
                 abs(float(pos["tp"]) - entry) if pos.get("tp") else 0)
             if tp_dist <= 0:
                 return
-            new_offset = ibnu_lock_offset(
-                side, entry, tp_dist, exit_price,
+            new_offset = juara_lock_offset(
+                style, side, entry, tp_dist, exit_price,
                 pos.get("locked_offset"))
         else:
             risk = float(pos.get("risk") or 0)
@@ -1616,7 +1729,8 @@ class Bot:
                 "fav_max": 0.0,
                 "atr": sig.atr,
                 "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
-                                               "vwap", "ema", "fractal"),
+                                               "vwap", "ema", "fractal")
+                or sig.scout in JUARA_SCOUT_NAMES,
             }
             self.trades_today += 1
             telegram_notify.notify(
@@ -1629,7 +1743,9 @@ class Bot:
                 cfg.symbol, sig.side, vol_str,
                 stop_loss_price=f"{sl:.{self.point_digits}f}",
                 take_profit_price=f"{tp:.{self.point_digits}f}",
-                comment=(BOT_COMMENT_ADAPTIF
+                comment=(f"{BOT_COMMENT_JUARA_PREFIX}{sig.scout}-v1"
+                         if cfg.strategy_name == "juara6000"
+                         else BOT_COMMENT_ADAPTIF
                          if cfg.strategy_name == "ema_smc_fractal_adaptif"
                          else BOT_COMMENT))
         except ExnessApiError as e:
@@ -1679,7 +1795,8 @@ class Bot:
             "fav_max": 0.0,
             "atr": sig.atr,
             "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
-                                           "vwap", "ema", "fractal"),
+                                           "vwap", "ema", "fractal")
+                or sig.scout in JUARA_SCOUT_NAMES,
         }
         self.trades_today += 1
         self._save_position_state()

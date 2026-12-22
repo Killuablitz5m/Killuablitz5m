@@ -1,28 +1,24 @@
-# Exness XAU Agent EMA+SMC+Fractal Bot — Railway
+# Exness XAU Juara6000 Bot — Railway
 
-> Code default (STRATEGY unset) is `ema_smc_fractal_adaptif` — Gacor
-> Stabil Adaptif Bebas (user switch 2026-12-22): EMA21/55 cross +
-> EMA200 filter (SL 3xATR14, TP 1R-$0.50, no time stop) + SMC CHoCH
-> swing10 (SL 2xATR14, TP 4R-$0.50, TS96) + Fractal Drift REBUILD
-> len20 dim5 drift20 disp0.5 press3 thr0.4 prot0.5 impulse1.25 +
-> EMA200 filter (SL 3xATR12, TP 4R-$0.50, TS48). Regime gate:
-> BRUTAL (ATR14/SMA100>=1.6) all scouts, TREND (ADX14>=20 &
-> |EMA200 slope20|/ATR14>=0.3) EMA+Fractal, SIDEWAYS EMA+SMC,
-> COMPRESSION (width20/SMA50<=0.75) block total. Chief 1 position,
-> tie SMC>EMA>Fractal, same-bar re-entry BLOCKED, Ibnu lock all
-> scouts ($6->$5 ... $25->$24, bot-managed tick + broker SL move
-> attempt), lot 0.10 final, spread cap $0.60, bootstrap 900 bars.
-> Settings are code defaults; stale FIXED_LOT/MAX_SPREAD_USD/
-> BOOTSTRAP_BARS variables are ignored for adaptif. Fractal source
-> protected: rebuild, not original indicator. Crosscheck:
-> `crosscheck_adaptif.py` reproduces combined +7,033/DD-260/n178
-> and TV-sebulan +3,090/DD-206/n84 exactly. Revert:
-> `STRATEGY=ema_smc_fractal` (previous live EMA10/20+SMC swing5+
-> Fractal len30), also `ema_smc`, `snr_vwap`, `agent_ws`,
-> `alignment`.
-> See `PREPARATION_NOTES.md` for the Monday checklist, env vars,
-> verification, and known gaps. The sweep description below is
-> historical (original EA port).
+> Code default (STRATEGY unset) is `juara6000` — juara tantangan
+> 6.000 realistis (user switch order 2026-12-23, announce before
+> push): AwesomeOsc AO zero confluence3 SL2xATR14 TP4R TS96 lock
+> ibnu_super (TREND+BRUTAL) + KeltnerBO KC20x2 confluence3
+> SL2.5 TP2R TS48 lock ibnu_kecil (all but COMPRESSION) +
+> RangeBreakout N30 confluence3 SL2.5 TP4R TS48 ibnu_super
+> (SIDEWAYS+BRUTAL) + VPValueArea POC200+EMA200 filter SL2.5
+> TP3R TS96 ibnu_super (SIDEWAYS+BRUTAL). Chief 1 position, tie
+> AO>Keltner>Range>VP, same-bar re-entry BLOCKED, TP offset
+> $0.50, lot 0.10 final, spread cap $0.60, bootstrap 900 bars.
+> confluence3 = any other of 61 backtest families same side this
+> bar or previous 3 (juara_families_a/b.py, needs numpy).
+> Crosscheck: `crosscheck_juara.py` reproduces combined realistis
+> +11,759/DD-339/n607 and TV-sebulan +7,891/DD-328/n298 exactly.
+> Caveat: best-of-11M in-sample, Monte Carlo DD median -564,
+> Yahoo DD -746, avg win +40 / avg loss -114.
+> Revert: `STRATEGY=ema_smc_fractal_adaptif` (previous live
+> EMA+SMC+Fractal adaptif), also `ema_smc_fractal`, `ema_smc`,
+> `snr_vwap`, `agent_ws`, `alignment`.
 
 # Exness XAU Sweep Bot — Railway
 
