@@ -122,7 +122,7 @@ def test_close_fallback_kind_and_estimate():
     b.last_bid = 3676.90
     # attempts=1 via monkeypatch to keep the test fast
     orig = b._fetch_close_info
-    b._fetch_close_info = lambda pid, attempts=5: orig(pid, attempts=1)
+    b._fetch_close_info = lambda pid, attempts=5, position=None: orig(pid, attempts=1, position=position)
     b._notify_close("TP / SL kena (posisi tutup oleh server)",
                     "op-123", position=pos)
     assert SENT and "KENA TP" in SENT[-1], SENT

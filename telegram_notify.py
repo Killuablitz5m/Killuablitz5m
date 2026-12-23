@@ -341,7 +341,10 @@ def format_adopted_reconstructed(symbol, side, entry, sl, tp,
 
 def format_entry(sig, lot, symbol, interval) -> str:
     if getattr(sig, "scout", "alignment") in ("wyckoff", "smc", "snr",
-                                              "vwap", "ema", "fractal"):
+                                              "vwap", "ema", "fractal",
+                                              "awesomeosc", "keltnerbo",
+                                              "rangebreakout",
+                                              "vpvaluearea"):
         return _format_agent_entry(sig, lot, symbol, interval)
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
@@ -385,7 +388,7 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
         "time": "⏳ *TIME STOP* ⏳",
         "lock": "🔒 *STEP-LOCK EXIT* 🔒",
     }
-    title = titles.get(kind, "🥇 *XAU ALIGNMENT — POSISI DITUTUP* 🥇")
+    title = titles.get(kind, "🥇 *XAU JUARA6000 — POSISI DITUTUP* 🥇")
     lines = [title, "━━━━━━━━━━━━━━━",
              f"📊 {symbol}" + (f" {(side or '').upper()}" if side else "")
              + (f"  |  Lot {lot}" if lot else ""),
@@ -410,7 +413,7 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
 
 def format_reject(reason, symbol) -> str:
     return (
-        "🥇 *XAU ALIGNMENT — DITOLAK* 🥇\n"
+        "🥇 *XAU JUARA6000 — DITOLAK* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"📊 {symbol}\n"
         f"📌 {reason}\n"
@@ -420,7 +423,7 @@ def format_reject(reason, symbol) -> str:
 
 def format_help() -> str:
     rows = "\n".join(f"/{name} — {desc}" for name, desc in COMMANDS)
-    return ("🥇 *XAU ALIGNMENT — COMMAND* 🥇\n"
+    return ("🥇 *XAU JUARA6000 — COMMAND* 🥇\n"
             "━━━━━━━━━━━━━━━\n"
             f"{rows}\n\n"
             "🖼️ Ganti wallpaper card PnL + profit calendar: kirim foto "

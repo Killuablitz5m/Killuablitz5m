@@ -78,6 +78,12 @@ WALLPAPER_PATH = os.getenv("PNL_WALLPAPER_PATH", "pnl_wallpaper.jpg")
 # Profit calendar counts trading history from this date only
 # (user request 2026-12-18: "dari 15 Desember aja").
 HISTORY_START = datetime(2026, 12, 15, tzinfo=ZoneInfo("Asia/Jakarta"))
+# Consecutive snapshots (60s poll) that must miss a tracked position
+# before reconcile believes it closed, absent a matching close deal.
+MISSING_SNAPSHOT_LIMIT = 3
+# How long a declared-closed agent position can reappear and still
+# resume its scout/lock/time-stop management.
+REAPPEAR_RESTORE_SECONDS = 1800
 
 
 def _env_float(name: str, default: float) -> float:
@@ -221,6 +227,19 @@ class Bot:
         self._lock = threading.Lock()
         self._last_snapshot_at = 0.0
         self._snapshot_keys_logged = False
+        # False-close guard (2026-12-23 incident): a snapshot taken
+        # ~1s after entry did not contain the just-opened position
+        # (broker eventual consistency), and reconcile declared it
+        # SL-closed, sent a phantom PnL from an older deal, deleted
+        # the saved state, then re-adopted the same position as
+        # unknown with step-lock OFF. A position is only declared
+        # closed after MISSING_SNAPSHOT_LIMIT consecutive snapshots
+        # without it, or immediately when a close deal matching its
+        # position_id exists. _last_agent_position lets a position
+        # that reappears after a declared close resume agent
+        # management (scout/lock/time-stop) instead of unknown.
+        self._missing_snapshot_count = 0
+        self._last_agent_position: tuple[dict, float] | None = None
         self.started_at = time.time()
         self.last_bar_time: datetime | None = None
         self._dashboard_server = None
@@ -871,6 +890,32 @@ class Bot:
             log.info("Resumed agent position %s scout=%s R=%s lock=%s",
                      pos_id, tracked["scout"], tracked["risk"],
                      tracked["locked_offset"])
+        if not tracked["agent_managed"]:
+            # Same position reappearing after a declared close (the
+            # 2026-12-23 false-close): the saved state was already
+            # cleared and the snapshot may not carry our comment, so
+            # restore management from the in-memory copy. Position
+            # id must match exactly — never guess for foreign ids.
+            last = getattr(self, "_last_agent_position", None)
+            if last and str(last[0].get("position_id")) == pos_id \
+                    and time.time() - last[1] <= REAPPEAR_RESTORE_SECONDS:
+                for key in ("scout", "reason", "risk", "locked_offset",
+                            "lock_mode", "time_stop_bars", "step_lock",
+                            "regime", "lock_style", "tp_dist",
+                            "fav_max", "atr", "open_bar_start",
+                            "open_time"):
+                    if last[0].get(key) is not None:
+                        tracked[key] = last[0].get(key)
+                tracked["sltp_order_id"] = (
+                    tracked["sltp_order_id"]
+                    or last[0].get("sltp_order_id"))
+                tracked["agent_managed"] = True
+                tracked["reconstructed"] = True
+                log.warning(
+                    "Position %s reappeared after declared close; "
+                    "agent management restored scout=%s lock=%s "
+                    "(bukan adopted-unknown)", pos_id,
+                    tracked["scout"], tracked.get("lock_style"))
         if tracked["agent_managed"] \
                 and str(tracked.get("lock_style") or "").startswith("ibnu"):
             # Excursion while the bot was down is in the bootstrap
@@ -1003,32 +1048,87 @@ class Bot:
             self._announce_adopted()
             return
 
+    def _stash_last_agent_position(self, pos: dict | None) -> None:
+        if pos and pos.get("agent_managed"):
+            self._last_agent_position = (dict(pos), time.time())
+
+    def _close_deal_exists(self, pos_id) -> bool:
+        """True only when a close deal matches this exact position
+        id. Used to confirm a snapshot-missing position really
+        closed instead of trusting one lagging snapshot."""
+        try:
+            now = datetime.now(timezone.utc)
+            items = self.client.get_deals_history(
+                now - timedelta(hours=6), now, deal_type="close",
+                instrument=self.cfg.symbol)
+        except Exception as e:
+            log.warning("Close-deal confirm fetch failed: %s", e)
+            return False
+        return any(self._deal_position_id(d) == str(pos_id)
+                   for d in items or [])
+
     def reconcile_snapshot(self) -> None:
         """Periodic check: did SL/TP close our position, or did a
-        position appear that we do not track?"""
+        position appear that we do not track?
+
+        A tracked position missing from ONE snapshot is NOT proof
+        of close: on 2026-12-23 a snapshot ~1s after entry missed
+        the just-opened position, and the old code declared an SL
+        close, notified a phantom PnL, wiped the saved state, and
+        re-adopted the still-open position as unknown (lock OFF).
+        Now the close is believed only after
+        MISSING_SNAPSHOT_LIMIT consecutive missing snapshots, or
+        immediately when a close deal for this position_id exists.
+        While unconfirmed the position stays tracked, so no second
+        entry can open on top of it."""
         try:
             snap = self.client.get_snapshot()
         except ExnessApiError as e:
             log.warning("Snapshot reconcile failed: %s", e)
             return
-        mine = None
-        for pos in self._extract_positions(snap):
-            if str(pos.get("instrument")) != self.cfg.symbol:
-                continue
-            if str(pos.get("state", "open")) == "open":
-                mine = pos
-                break
+        open_positions = [
+            pos for pos in self._extract_positions(snap)
+            if str(pos.get("instrument")) == self.cfg.symbol
+            and str(pos.get("state", "open")) == "open"]
         closed_id = None
         closed_pos = None
+        pending_missing_id = None
         with self._lock:
-            if self.position and not mine:
-                log.info("Position %s no longer open (SL/TP hit)",
-                         self.position["position_id"])
-                closed_id = self.position["position_id"]
-                closed_pos = dict(self.position)
-                self.position = None
-                self._record_exit_bar()
-                self._save_position_state()
+            tracked_id = (str(self.position["position_id"])
+                          if self.position else None)
+            mine = next(
+                (p for p in open_positions
+                 if str(p.get("position_id")) == tracked_id), None) \
+                if tracked_id else (open_positions[0]
+                                    if open_positions else None)
+            if self.position and mine:
+                self._missing_snapshot_count = 0
+            elif self.position and not mine:
+                self._missing_snapshot_count = (
+                    getattr(self, "_missing_snapshot_count", 0) + 1)
+                confirmed = (self._missing_snapshot_count
+                             >= MISSING_SNAPSHOT_LIMIT)
+                if not confirmed:
+                    # Confirm via close deal OUTSIDE the lock below
+                    # (network call must not stall tick step-lock).
+                    pending_missing_id = tracked_id
+                    log.warning(
+                        "Position %s missing from snapshot (%d/%d) "
+                        "tanpa close deal cocok; BELUM dianggap "
+                        "close (snapshot broker bisa lag), posisi "
+                        "tetap dipegang + lock tetap jalan",
+                        tracked_id, self._missing_snapshot_count,
+                        MISSING_SNAPSHOT_LIMIT)
+                else:
+                    log.info("Position %s no longer open (SL/TP hit)",
+                             tracked_id)
+                    closed_id = tracked_id
+                    closed_pos = dict(self.position)
+                    self._stash_last_agent_position(closed_pos)
+                    self.position = None
+                    self._missing_snapshot_count = 0
+                    self._record_exit_bar()
+                    self._save_position_state()
             elif mine and not self.position:
                 log.info("Found untracked open position %s; adopting",
                          mine.get("position_id"))
@@ -1037,7 +1137,24 @@ class Bot:
                                        self.cfg.interval) if created else
                             _floor_bar(self._now_tz(), self.cfg.interval))
                 self.position = self._tracked_position(mine, open_bar, snap)
+                self._missing_snapshot_count = 0
+                self._save_position_state()
                 self._announce_adopted()
+        if pending_missing_id is not None \
+                and self._close_deal_exists(pending_missing_id):
+            with self._lock:
+                if self.position and str(
+                        self.position["position_id"]) \
+                        == pending_missing_id:
+                    log.info("Position %s no longer open "
+                             "(close deal cocok)", pending_missing_id)
+                    closed_id = pending_missing_id
+                    closed_pos = dict(self.position)
+                    self._stash_last_agent_position(closed_pos)
+                    self.position = None
+                    self._missing_snapshot_count = 0
+                    self._record_exit_bar()
+                    self._save_position_state()
         if closed_id is not None:
             self._notify_close_async(
                 "TP / SL kena (posisi tutup oleh server)",
@@ -1099,7 +1216,9 @@ class Bot:
                              self.position["position_id"])
                     closed_id = self.position["position_id"]
                     closed_pos = dict(self.position)
+                    self._stash_last_agent_position(closed_pos)
                     self.position = None
+                    self._missing_snapshot_count = 0
                     self._record_exit_bar()
                     self._save_position_state()
         if closed_id is not None:
@@ -1799,6 +1918,7 @@ class Bot:
                 or sig.scout in JUARA_SCOUT_NAMES,
         }
         self.trades_today += 1
+        self._missing_snapshot_count = 0
         self._save_position_state()
         log.info("Position opened: %s scout=%s sltp_order=%s",
                  self.position["position_id"], sig.scout,
@@ -1988,14 +2108,22 @@ class Bot:
             slot["trades"] += 1
         return daily, unassigned
 
-    def _fetch_close_info(self, pos_id, attempts: int = 5) -> dict:
+    def _fetch_close_info(self, pos_id, attempts: int = 5,
+                          position: dict | None = None) -> dict:
         """PnL + exit price for a just-closed position.
 
         The close deal can lag the close event by a few seconds, and
         the tracked id can be an operation id when the snapshot lookup
         at entry failed, so: retry, match by position id, then fall
-        back to the most recent close deal for this instrument.
+        back to a close deal for this instrument ONLY if it closed
+        at/after this position opened. The old unconstrained recency
+        fallback reused a previous trade's -65.5 USC deal as phantom
+        PnL for a still-open position (2026-12-23).
         """
+        opened = (position or {}).get("open_time") or \
+            (position or {}).get("open_bar_start")
+        if opened is not None and opened.tzinfo is None:
+            opened = opened.replace(tzinfo=timezone.utc)
         info = {"pnl_usc": None, "exit_price": None}
         for attempt in range(max(attempts, 1)):
             try:
@@ -2007,6 +2135,7 @@ class Bot:
                 log.warning("Close-deal fetch failed: %s", e)
                 items = []
             fallback = None
+            fallback_time = None
             for deal in items or []:
                 profit = self._deal_profit(deal)
                 if profit is None:
@@ -2015,7 +2144,16 @@ class Bot:
                     deal, ("close_price", "exit_price", "price"))
                 if self._deal_position_id(deal) == str(pos_id):
                     return {"pnl_usc": profit, "exit_price": exit_price}
-                fallback = {"pnl_usc": profit, "exit_price": exit_price}
+                if opened is None:
+                    continue
+                deal_time = self._deal_time(deal)
+                if deal_time is None or deal_time < opened - \
+                        timedelta(seconds=60):
+                    continue
+                if fallback_time is None or deal_time >= fallback_time:
+                    fallback = {"pnl_usc": profit,
+                                "exit_price": exit_price}
+                    fallback_time = deal_time
             if fallback is not None and attempt == attempts - 1:
                 log.info("Close deal matched by recency fallback "
                          "(tracked id %s not in deals)", pos_id)
@@ -2082,7 +2220,8 @@ class Bot:
         if self.cfg.dry_run or pos_id == "dry-run":
             info = {"pnl_usc": None, "exit_price": self.last_bid}
         else:
-            info = self._fetch_close_info(pos_id) if pos_id else \
+            info = self._fetch_close_info(
+                pos_id, position=position) if pos_id else \
                 {"pnl_usc": None, "exit_price": None}
         pnl, exit_price = info["pnl_usc"], info["exit_price"]
         estimated = False
@@ -2190,7 +2329,9 @@ class Bot:
                 f"Close posisi gagal: {e}; bot tetap pegang posisi "
                 f"dan coba lagi bar berikutnya", self.cfg.symbol))
             return
+        self._stash_last_agent_position(closed_pos)
         self.position = None
+        self._missing_snapshot_count = 0
         self._record_exit_bar(exit_bar)
         self._save_position_state()
         self._notify_close_async(reason, pos_id, kind=kind,

@@ -154,7 +154,7 @@ def render_chart_png(bars, symbol="XAUUSD", interval=5, title="",
         d.text((left + 14, ly - 11), tag, font=_font(20),
                fill=(10, 12, 18) if color != RED else WHITE)
 
-    brand = "XAU ALIGNMENT"
+    brand = "XAU JUARA6000"
     d.text((right - _text_w(d, brand, _font(17)), H - 30), brand,
            font=_font(17), fill=MUTED)
     out = io.BytesIO()
@@ -338,7 +338,7 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
 
     _bold(d, ((left, H - 98),
            datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB")), font=_font(26), fill=INK3, width=2 if 26 >= 52 else 1)
-    brand = "XAU Alignment"
+    brand = "XAU Juara6000"
     _bold(d, ((right - _text_w(d, brand, _font(25)), H - 98), brand),
           font=_font(25), fill=INK3, width=1)
     out = io.BytesIO()

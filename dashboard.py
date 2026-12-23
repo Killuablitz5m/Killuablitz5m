@@ -75,6 +75,10 @@ NON_TRADE_TYPES = {
 }
 
 SCOUT_KEYWORDS = (
+    ("awesomeosc", "awesomeosc"),
+    ("keltnerbo", "keltnerbo"),
+    ("rangebreakout", "rangebreakout"),
+    ("vpvaluearea", "vpvaluearea"),
     ("ema21/55", "ema"),
     ("ema10/20", "ema"),
     ("ema_cross", "ema"),
@@ -1398,6 +1402,10 @@ def compute_performance(
         t["pnl"] for t in trades_asc
         if t["_close_dt"] is not None and t["_close_dt"].astimezone(WIB) >= today_start
     )
+    trades_today_count = sum(
+        1 for t in trades_asc
+        if t["_close_dt"] is not None and t["_close_dt"].astimezone(WIB) >= today_start
+    )
 
     week_pnl: float | None = None
     if range_start_wib <= week_start:
@@ -1474,6 +1482,7 @@ def compute_performance(
             "max_drawdown": max_dd,
             "current_streak": streak,
             "today_pnl": today_pnl,
+            "trades_today": trades_today_count,
             "week_pnl": week_pnl,
             "month_pnl": month_pnl,
         },
@@ -2069,7 +2078,7 @@ def build_dashboard_payload(
             "lot": scfg.fixed_lot,
             "uptime_seconds": uptime_sec,
             "uptime_label": _fmt_duration(uptime_sec),
-            "trades_today": int(state.get("trades_today") or 0),
+            "trades_today": max(int(state.get("trades_today") or 0), int((perf.get("metrics") or {}).get("trades_today") or 0)),
             "history_bars": len(state.get("bars") or []),
             "diagnostics": diag_data,
         },
