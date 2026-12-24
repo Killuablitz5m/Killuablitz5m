@@ -76,7 +76,8 @@ def _dashed(draw, x0, x1, y, fill, dash=14, gap=9, width=2):
 
 def render_chart_png(bars, symbol="XAUUSD", interval=5, title="",
                      side=None, entry=None, tp=None, sl=None,
-                     last_price=None, max_bars=48) -> bytes:
+                     last_price=None, max_bars=48,
+                     brand="NEED MONEY FOR XAU") -> bytes:
     """Dark candlestick chart. ``bars`` are strategy.Candle-like objects
     (time/open/high/low/close). Entry/TP/SL drawn as dashed lines."""
     bars = list(bars)[-max_bars:]
@@ -154,7 +155,6 @@ def render_chart_png(bars, symbol="XAUUSD", interval=5, title="",
         d.text((left + 14, ly - 11), tag, font=_font(20),
                fill=(10, 12, 18) if color != RED else WHITE)
 
-    brand = "XAU JUARA6000"
     d.text((right - _text_w(d, brand, _font(17)), H - 30), brand,
            font=_font(17), fill=MUTED)
     out = io.BytesIO()
@@ -270,7 +270,8 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
                         lot=None, entry=None, exit_price=None,
                         balance_usc=None, duration_min=None,
                         title=None, subtitle=None,
-                        wallpaper_path=None) -> bytes:
+                        wallpaper_path=None,
+                        brand="Need Money For XAU") -> bytes:
     """Square PnL card, simple liquid-glass design.
     kind: 'tp' | 'sl' | 'time' | 'day' | None."""
     W = H = 1080
@@ -338,7 +339,6 @@ def render_pnl_card_png(pnl_usc, kind=None, symbol="XAUUSD", side=None,
 
     _bold(d, ((left, H - 98),
            datetime.now(WIB).strftime("%d %b %Y · %H:%M WIB")), font=_font(26), fill=INK3, width=2 if 26 >= 52 else 1)
-    brand = "XAU Juara6000"
     _bold(d, ((right - _text_w(d, brand, _font(25)), H - 98), brand),
           font=_font(25), fill=INK3, width=1)
     out = io.BytesIO()

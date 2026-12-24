@@ -1,24 +1,40 @@
-# Exness XAU Juara6000 Bot — Railway
+# Exness XAU Need Money For XAU Bot — Railway
 
-> Code default (STRATEGY unset) is `juara6000` — juara tantangan
-> 6.000 realistis (user switch order 2026-12-23, announce before
-> push): AwesomeOsc AO zero confluence3 SL2xATR14 TP4R TS96 lock
-> ibnu_super (TREND+BRUTAL) + KeltnerBO KC20x2 confluence3
-> SL2.5 TP2R TS48 lock ibnu_kecil (all but COMPRESSION) +
-> RangeBreakout N30 confluence3 SL2.5 TP4R TS48 ibnu_super
-> (SIDEWAYS+BRUTAL) + VPValueArea POC200+EMA200 filter SL2.5
-> TP3R TS96 ibnu_super (SIDEWAYS+BRUTAL). Chief 1 position, tie
-> AO>Keltner>Range>VP, same-bar re-entry BLOCKED, TP offset
-> $0.50, lot 0.10 final, spread cap $0.60, bootstrap 900 bars.
-> confluence3 = any other of 61 backtest families same side this
-> bar or previous 3 (juara_families_a/b.py, needs numpy).
-> Crosscheck: `crosscheck_juara.py` reproduces combined realistis
-> +11,759/DD-339/n607 and TV-sebulan +7,891/DD-328/n298 exactly.
-> Caveat: best-of-11M in-sample, Monte Carlo DD median -564,
-> Yahoo DD -746, avg win +40 / avg loss -114.
-> Revert: `STRATEGY=ema_smc_fractal_adaptif` (previous live
-> EMA+SMC+Fractal adaptif), also `ema_smc_fractal`, `ema_smc`,
-> `snr_vwap`, `agent_ws`, `alignment`.
+> Code default (STRATEGY unset) is `need_money_for_xau` — display
+> **Need Money For XAU** (modul internal `target300_strategy.py`).
+> ⚠️ Variabel `STRATEGY` lama yang masih tersimpan di Railway
+> MENIMPA default code ini — hapus variabelnya atau set eksplisit
+> `STRATEGY=need_money_for_xau`, lalu cek log startup
+> `strategy=need_money_for_xau` + kartu Telegram NEED MONEY FOR XAU.
+> Config persis: chief 1 posisi, tie PremiumDiscount range100+EMA200
+> SL2.5xATR14 TP1.5R TS24 lock R_super > Stochastic 14,3 OB/OS+ADX20
+> SL1.75 TP3R TS6 lock P3_1.5_0.5 > SNRBreakout swing8+session SL1.0
+> TP5R TS6 lock R_super > Retest N20+EMA200 SL3.0 TP4R TS96 lock
+> P4.5_1.5_1 > iFVG-full confirm+sweep SL2.5 TP4R TS24 lock W5_3_0.5
+> > KeltnerBO KC20x2+confluence3 SL2.5 TP2R TS12 lock ibnu_kecil.
+> Mask regime BRUTAL+TREND+SIDEWAYS (COMPRESSION diblok total),
+> same-bar re-entry BLOCKED, TP offset $0.50, lot 0.10 final (code
+> default, FIXED_LOT lama diabaikan), spread cap $0.60, bootstrap
+> 900 bar, history sinyal >=400 bar.
+> targetStop: entry diblok bila realized PnL close deals pada
+> tanggal WIB bar sinyal sudah >= 1000 USC. Dihitung dari broker
+> deals (restart-safe, cache per tanggal WIB, invalidasi setelah
+> close). DEVIASI dari audit: semua close deals akun hari itu ikut
+> dihitung termasuk close manual/strategi lama; floating tidak
+> dihitung. Audit hanya menghitung trade strateginya sendiri.
+> Crosscheck: `crosscheck_target300.py` EXACT 35/35 — combined
+> 18Okt-22Des +19.894,8/DD-479,0/n760/WR80,9/PF2,50; TV
+> 22Nov-22Des +12.691,4/DD-370,2/n355, min harian penuh
+> +462,6/median +547,5/21 hari >=300/0 merah (lot 0.10, spread
+> 3.5 USC/trade, TP offset $0.50, lock realistis).
+> Caveat: best-of-692k chief combos in-sample, min-harian overfit —
+> validasi post-selection 24Des -111 merah, Monte Carlo DD median
+> -573, Yahoo DD -1.004. Bukan janji 300/hari live.
+> Revert: `STRATEGY=juara6000` (jalur juara utuh; posisi juara lama
+> tetap ter-adopt dengan lock-nya, begitu juga posisi Need Money
+> For XAU saat revert), juga `ema_smc_fractal_adaptif`,
+> `ema_smc_fractal`, `ema_smc`, `snr_vwap`, `agent_ws`, `alignment`.
+> Comment broker: `xau-need-money-for-xau-<scout>-v1`.
 
 # Exness XAU Sweep Bot — Railway
 

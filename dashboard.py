@@ -42,8 +42,12 @@ from strategy import (
     snr_vwap_diagnostics,
 )
 from juara_strategy import juara_diagnostics
+from target300_strategy import (TARGET300_MIN_HISTORY,
+                                TARGET300_SCOUT_NAMES,
+                                target300_diagnostics)
 
 _JUARA_DIAG_CACHE = {}
+_NEED_DIAG_CACHE = {}
 
 log = logging.getLogger("xau-sweep.dashboard")
 
@@ -75,6 +79,11 @@ NON_TRADE_TYPES = {
 }
 
 SCOUT_KEYWORDS = (
+    ("premiumdiscount", "premiumdiscount"),
+    ("stochastic", "stochastic"),
+    ("snrbreakout", "snrbreakout"),
+    ("retest", "retest"),
+    ("ifvg", "ifvg"),
     ("awesomeosc", "awesomeosc"),
     ("keltnerbo", "keltnerbo"),
     ("rangebreakout", "rangebreakout"),
@@ -1581,7 +1590,8 @@ def build_candles_and_diagnostics(
     positions: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     bars: list[Candle] = list(bot_state.get("bars") or [])
-    strat_name: str = str(bot_state.get("strategy_name") or "ema_smc_fractal")
+    strat_name: str = str(bot_state.get("strategy_name")
+                          or "need_money_for_xau")
     scfg: StrategyConfig = bot_state.get("strategy_cfg") or StrategyConfig()
     bid = bot_state.get("last_bid")
     ask = bot_state.get("last_ask")
@@ -1639,7 +1649,8 @@ def build_candles_and_diagnostics(
         "error": None,
         "history_bars": len(bars),
         "min_history_bars": (
-            261 if strat_name == "juara6000"
+            TARGET300_MIN_HISTORY if strat_name == "need_money_for_xau"
+            else 261 if strat_name == "juara6000"
             else scfg.adaptif_min_history_bars
             if strat_name == "ema_smc_fractal_adaptif"
             else scfg.ema_smc_min_history_bars
@@ -1673,7 +1684,28 @@ def build_candles_and_diagnostics(
     }
 
     try:
-        if strat_name == "juara6000":
+        if strat_name == "need_money_for_xau":
+            key = (len(bars), bars[-1].time if bars else None)
+            if _NEED_DIAG_CACHE.get("key") != key:
+                _NEED_DIAG_CACHE["key"] = key
+                _NEED_DIAG_CACHE["diag"] = target300_diagnostics(
+                    bars, scfg)
+            d = _NEED_DIAG_CACHE["diag"]
+            diag_data.update({
+                "available": True,
+                "ema200": d.get("ema200"),
+                "atr14": d.get("atr14"),
+                "regime": d.get("regime"),
+                "gate_allowed": list(d.get("allowed") or ()),
+                "gate_blocked": list(d.get("blocked") or ()),
+                "adx14": d.get("adx"),
+                "atr_ratio": d.get("atr_ratio"),
+                "width_ratio": d.get("width_ratio"),
+                "slope_ema200": d.get("slope"),
+            })
+            for scout in TARGET300_SCOUT_NAMES:
+                diag_data[scout + "_side"] = d.get(scout)
+        elif strat_name == "juara6000":
             key = (len(bars), bars[-1].time if bars else None)
             if _JUARA_DIAG_CACHE.get("key") != key:
                 _JUARA_DIAG_CACHE["key"] = key
@@ -1779,6 +1811,16 @@ def build_candles_and_diagnostics(
 
 
 def _strategy_summary(strat_name: str, scfg: StrategyConfig) -> str:
+    if strat_name == "need_money_for_xau":
+        return (
+            "Need Money For XAU: PremiumDiscount + Stochastic + "
+            "SNRBreakout + Retest + iFVG + KeltnerBO | Mask regime "
+            "BRUTAL+TREND+SIDEWAYS (COMPRESSION diblok) | 1 posisi | "
+            "Tie PD>Stoch>SNR>Retest>iFVG>Keltner | targetStop "
+            "1000 USC/hari WIB | Lock R_super/P3_1.5_0.5/"
+            "P4.5_1.5_1/W5_3_0.5/ibnu_kecil | TP offset -$0.50 | "
+            f"Spread cap ${scfg.max_spread_usd:.2f}"
+        )
     if strat_name == "juara6000":
         return (
             "AwesomeOsc + KeltnerBO + RangeBreakout + VPValueArea | "
@@ -2073,8 +2115,8 @@ def build_dashboard_payload(
         "bot": {
             "dry_run": bool(state.get("dry_run", False)),
             "mode_label": "DRY RUN" if state.get("dry_run") else "LIVE",
-            "strategy_name": state.get("strategy_name", "ema_smc_fractal"),
-            "strategy_summary": _strategy_summary(state.get("strategy_name", "ema_smc_fractal"), scfg),
+            "strategy_name": state.get("strategy_name") or "need_money_for_xau",
+            "strategy_summary": _strategy_summary(state.get("strategy_name") or "need_money_for_xau", scfg),
             "lot": scfg.fixed_lot,
             "uptime_seconds": uptime_sec,
             "uptime_label": _fmt_duration(uptime_sec),

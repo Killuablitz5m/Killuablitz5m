@@ -54,7 +54,7 @@ def test_config_exact():
             c.adaptif_fractal_time_stop_bars,
             c.adaptif_fractal_exit_atr_period) == (3.0, 4.0, 48, 12)
     assert c.adaptif_tp_offset_usd == 0.50
-    assert BotConfig().strategy_name == "juara6000"
+    assert BotConfig().strategy_name == "need_money_for_xau"
     assert BotConfig().bootstrap_bars == 900
     print("PASS config adaptif persis + default strategy/bootstrap")
 
@@ -416,7 +416,8 @@ def test_startup_overrides_and_market_closed_order():
     assert b.cfg.strategy.fixed_lot == 0.10
     assert b.cfg.strategy.max_spread_usd == 0.60
     assert b.cfg.bootstrap_bars == 900
-    assert any("JUARA6000" in m for m in SENT), SENT
+    assert any("NEED MONEY FOR XAU" in m for m in SENT), SENT
+    assert not any("JUARA6000" in m for m in SENT), SENT
     print("PASS startup override stale vars + dashboard/telegram "
           "sebelum market wait")
 

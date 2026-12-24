@@ -49,6 +49,29 @@ def _now_wib() -> str:
     return datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%d %b %Y, %H:%M:%S WIB")
 
 
+NEED_MONEY_SCOUTS = ("premiumdiscount", "stochastic", "snrbreakout",
+                     "retest", "ifvg", "keltnerbo")
+_JUARA_UNIQUE_SCOUTS = ("awesomeosc", "rangebreakout", "vpvaluearea")
+_NEED_UNIQUE_SCOUTS = NEED_MONEY_SCOUTS[:-1]  # keltnerbo ambigu
+
+
+def _brand(scout=None, reason=None, strategy_name=None) -> str:
+    """Judul strategi dari identitas scout/reason/strategy — BUKAN
+    lock_style (keltnerbo ibnu_kecil ada di juara & need-money)."""
+    reason = str(reason or "")
+    if strategy_name == "need_money_for_xau" or \
+            reason.startswith("need-money-for-xau-") or \
+            scout in _NEED_UNIQUE_SCOUTS:
+        return "NEED MONEY FOR XAU"
+    if strategy_name == "juara6000" or \
+            reason.startswith("juara6000-") or \
+            scout in _JUARA_UNIQUE_SCOUTS:
+        return "XAU JUARA6000"
+    if scout == "keltnerbo":
+        return "NEED MONEY FOR XAU"
+    return "XAU JUARA6000"  # perilaku lama strategi lain
+
+
 # -- message formats ----------------------------------------------------------
 
 def format_start(symbol, interval, lot, dry_run, account_id,
@@ -59,6 +82,41 @@ def format_start(symbol, interval, lot, dry_run, account_id,
     if balance_usc is not None:
         balance_line = (f"💵 Modal: {balance_usc:,.2f} USC "
                         f"(≈ ${balance_usc / 100:,.2f})\n")
+    if strategy_name == "need_money_for_xau":
+        return (
+            "🥇 *NEED MONEY FOR XAU — EXNESS* 🥇\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🤖 Bot online & siap tempur\n"
+            f"{mode}\n\n"
+            f"📊 Pair: {symbol}\n"
+            f"⏱️ Timeframe: {interval}m  |  🕐 Trading 24 jam\n"
+            "⚙️ Strategi: Need Money For XAU — PremiumDiscount + "
+            "Stochastic + SNRBreakout + Retest + iFVG + KeltnerBO, "
+            "mask regime BRUTAL+TREND+SIDEWAYS (COMPRESSION diblok), "
+            "1 posisi, tie PD>Stoch>SNR>Retest>iFVG>Keltner\n"
+            f"📦 Lot: {lot} (fixed)  |  Spread cap $0.60\n"
+            f"🏦 Akun: {account_id} (Exness platform)\n"
+            f"{balance_line}"
+            "🎯 PremiumDiscount range100+EMA200: TP 1.5R-$0.50 / "
+            "SL 2.5xATR14 / TS 24 / lock R_super\n"
+            "🎯 Stochastic 14,3 OB/OS+ADX20: TP 3R-$0.50 / "
+            "SL 1.75xATR14 / TS 6 / lock P3_1.5_0.5\n"
+            "🎯 SNRBreakout swing8+session: TP 5R-$0.50 / "
+            "SL 1xATR14 / TS 6 / lock R_super\n"
+            "🎯 Retest N20+EMA200: TP 4R-$0.50 / SL 3xATR14 / "
+            "TS 96 / lock P4.5_1.5_1\n"
+            "🎯 iFVG-full confirm+sweep: TP 4R-$0.50 / "
+            "SL 2.5xATR14 / TS 24 / lock W5_3_0.5\n"
+            "🎯 KeltnerBO KC20x2+confluence3: TP 2R-$0.50 / "
+            "SL 2.5xATR14 / TS 12 / lock ibnu_kecil\n"
+            "🛑 targetStop: entry diblok bila realized hari ini "
+            "(WIB) sudah >= 1000 USC\n"
+            "🔒 Lock tick bot-managed, SL broker digeser bila bisa\n\n"
+            "👀 Menunggu sinyal scout…\n"
+            "⌨️ Command: /status /posisi /saldo /pnl /kalender "
+            "/chart /wallpaper\n"
+            f"🕐 {_now_wib()}"
+        )
     if strategy_name == "juara6000":
         return (
             "🥇 *XAU JUARA6000 — EXNESS* 🥇\n"
@@ -226,7 +284,10 @@ def _format_agent_entry(sig, lot, symbol, interval) -> str:
     emoji = "🟢" if is_buy else "🔴"
     side = "BUY 📈" if is_buy else "SELL 📉"
     adaptif = getattr(sig, "lock_style", "") == "ibnu"
-    juara = getattr(sig, "lock_style", "") in ("ibnu_super", "ibnu_kecil")
+    need_money = _brand(sig.scout, getattr(sig, "reason", "")) == \
+        "NEED MONEY FOR XAU"
+    juara = not need_money and getattr(sig, "lock_style", "") in \
+        ("ibnu_super", "ibnu_kecil")
     scout = {"wyckoff": "Wyckoff",
              "smc": "SMC CHoCH swing10" if adaptif else "SMC CHoCH",
              "snr": "SNR Breakout", "vwap": "VWAP Reclaim",
@@ -235,12 +296,18 @@ def _format_agent_entry(sig, lot, symbol, interval) -> str:
              "awesomeosc": "AwesomeOsc AO zero",
              "keltnerbo": "KeltnerBO KC20x2",
              "rangebreakout": "RangeBreakout N30",
-             "vpvaluearea": "VPValueArea POC200"}.get(
+             "vpvaluearea": "VPValueArea POC200",
+             "premiumdiscount": "PremiumDiscount range100",
+             "stochastic": "Stochastic 14,3",
+             "snrbreakout": "SNRBreakout swing8",
+             "retest": "Retest N20",
+             "ifvg": "iFVG-full confirm"}.get(
                  sig.scout, sig.scout)
     tp_dist = abs(sig.tp - sig.entry_price)
     ts = (f"{sig.time_stop_bars} bar" if sig.time_stop_bars
           else "tanpa time stop")
-    title = ("XAU JUARA6000" if juara
+    title = ("NEED MONEY FOR XAU" if need_money
+             else "XAU JUARA6000" if juara
              else "XAU ADAPTIF BEBAS" if adaptif
              else "XAU AGENT EMA+SMC+FRACTAL" if sig.scout == "fractal"
              else "XAU AGENT EMA+SMC" if sig.scout == "ema"
@@ -248,7 +315,25 @@ def _format_agent_entry(sig, lot, symbol, interval) -> str:
              else "XAU AGENT SNR+VWAP" if sig.scout in ("snr", "vwap")
              else "XAU AGENT W+S")
     rr = tp_dist / sig.risk if sig.risk else 0
-    if juara:
+    if need_money:
+        lock_line = {
+            "R_super": "🔒 Lock R_super relatif risk: +0.3R→+0.1R, "
+                       "+0.5R→+0.3R, +0.8R→+0.6R, +1.2R→+1.0R, "
+                       "+1.8R→+1.6R, +2.5R→+2.3R "
+                       "(yang lock-nya < jarak TP)\n",
+            "P3_1.5_0.5": "🔒 Lock P3_1.5_0.5: +$3→+$2.5, "
+                          "+$4.5→+$4 … +$13.5→+$13 "
+                          "(yang lock-nya < jarak TP)\n",
+            "P4.5_1.5_1": "🔒 Lock P4.5_1.5_1: +$4.5→+$3.5, "
+                          "+$6→+$5 … +$15→+$14 "
+                          "(yang lock-nya < jarak TP)\n",
+            "W5_3_0.5": "🔒 Lock W5_3_0.5: +$5→+$4.5, +$8→+$7.5 … "
+                        "+$26→+$25.5 (yang lock-nya < jarak TP)\n",
+            "ibnu_kecil": "🔒 Lock ibnu_kecil: +$3→+$2, +$5→+$4, "
+                          "+$7→+$6, +$10→+$9, +$15→+$14 "
+                          "(yang lock-nya < jarak TP)\n",
+        }.get(getattr(sig, "lock_style", ""), "")
+    elif juara:
         lock_line = ("🔒 Lock ibnu_super: +$2→+$1, +$3→+$2, "
                      "+$4→+$3, +$6→+$5, +$8→+$7, +$12→+$10, "
                      "+$18→+$15 (Keltner ibnu_kecil +$3→+$2 … "
@@ -320,14 +405,20 @@ def format_adopted_unknown(symbol, side, entry, sl, tp) -> str:
 
 
 def format_adopted_reconstructed(symbol, side, entry, sl, tp,
-                                 locked_offset) -> str:
+                                 locked_offset, scout=None,
+                                 strategy_name=None) -> str:
+    brand = _brand(scout, strategy_name=strategy_name)
+    label = ("adaptif" if scout == "adaptif-adopted"
+             or strategy_name == "ema_smc_fractal_adaptif" else brand)
     return (
         "♻️ *POSISI ADOPSI — LOCK DIREKONSTRUKSI* ♻️\n"
         "━━━━━━━━━━━━━━━\n"
         f"📊 {symbol} {(side or '').upper()} @ ${float(entry or 0):,.2f}\n"
         "State bot hilang (redeploy), tapi comment broker membuktikan "
-        "ini posisi adaptif kita. Lock Ibnu dibangun ulang dari "
-        "entry + high/low bar sejak entry.\n"
+        f"ini posisi {label} kita"
+        + (f" (scout {scout})" if scout else "")
+        + ". Lock dibangun ulang dari entry + high/low bar sejak "
+        "entry.\n"
         + (f"🔒 Lock aktif: +${locked_offset:.2f}\n"
            if locked_offset is not None else
            "🔒 Lock belum aktif\n")
@@ -344,7 +435,11 @@ def format_entry(sig, lot, symbol, interval) -> str:
                                               "vwap", "ema", "fractal",
                                               "awesomeosc", "keltnerbo",
                                               "rangebreakout",
-                                              "vpvaluearea"):
+                                              "vpvaluearea",
+                                              "premiumdiscount",
+                                              "stochastic",
+                                              "snrbreakout", "retest",
+                                              "ifvg"):
         return _format_agent_entry(sig, lot, symbol, interval)
     is_buy = sig.side == "buy"
     emoji = "🟢" if is_buy else "🔴"
@@ -380,7 +475,8 @@ def format_entry(sig, lot, symbol, interval) -> str:
 def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
                  kind=None, side=None, entry=None, exit_price=None,
                  lot=None, estimated=False, scout=None,
-                 regime=None) -> str:
+                 regime=None, strategy_name=None,
+                 scout_reason=None) -> str:
     """kind: 'tp' | 'sl' | 'time' | None (generic close)."""
     titles = {
         "tp": "🎯 *KENA TP* 🎯",
@@ -388,7 +484,8 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
         "time": "⏳ *TIME STOP* ⏳",
         "lock": "🔒 *STEP-LOCK EXIT* 🔒",
     }
-    title = titles.get(kind, "🥇 *XAU JUARA6000 — POSISI DITUTUP* 🥇")
+    brand = _brand(scout, scout_reason, strategy_name)
+    title = titles.get(kind, f"🥇 *{brand} — POSISI DITUTUP* 🥇")
     lines = [title, "━━━━━━━━━━━━━━━",
              f"📊 {symbol}" + (f" {(side or '').upper()}" if side else "")
              + (f"  |  Lot {lot}" if lot else ""),
@@ -411,9 +508,11 @@ def format_close(reason, symbol, pnl_usc=None, balance_usc=None,
     return "\n".join(lines)
 
 
-def format_reject(reason, symbol) -> str:
+def format_reject(reason, symbol, strategy_name=None,
+                  scout=None) -> str:
+    brand = _brand(scout, strategy_name=strategy_name)
     return (
-        "🥇 *XAU JUARA6000 — DITOLAK* 🥇\n"
+        f"🥇 *{brand} — DITOLAK* 🥇\n"
         "━━━━━━━━━━━━━━━\n"
         f"📊 {symbol}\n"
         f"📌 {reason}\n"
@@ -421,9 +520,10 @@ def format_reject(reason, symbol) -> str:
     )
 
 
-def format_help() -> str:
+def format_help(strategy_name=None) -> str:
     rows = "\n".join(f"/{name} — {desc}" for name, desc in COMMANDS)
-    return ("🥇 *XAU JUARA6000 — COMMAND* 🥇\n"
+    brand = _brand(strategy_name=strategy_name)
+    return (f"🥇 *{brand} — COMMAND* 🥇\n"
             "━━━━━━━━━━━━━━━\n"
             f"{rows}\n\n"
             "🖼️ Ganti wallpaper card PnL + profit calendar: kirim foto "

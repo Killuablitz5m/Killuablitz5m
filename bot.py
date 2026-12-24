@@ -51,6 +51,11 @@ import chart_card
 import telegram_notify
 from juara_strategy import (JUARA_SCOUTS, evaluate_juara_signal,
                             juara_diagnostics, lock_offset as juara_lock_offset)
+from target300_strategy import (
+    TARGET300_DAILY_TARGET_USC, TARGET300_LOCK_BY_SCOUT,
+    TARGET300_LOCK_STYLES, TARGET300_MIN_HISTORY, TARGET300_SCOUT_NAMES,
+    evaluate_target300_signal,
+    lock_offset as target300_lock_offset, target300_diagnostics)
 
 log = logging.getLogger("xau-sweep.bot")
 
@@ -65,6 +70,12 @@ JUARA_STRATEGY = "juara6000"
 BOT_COMMENT_JUARA_PREFIX = "xau-juara6000-"
 JUARA_SCOUT_NAMES = tuple(s[0] for s in JUARA_SCOUTS)
 JUARA_LOCK_BY_SCOUT = {s[0]: s[5] for s in JUARA_SCOUTS}
+# Display "Need Money For XAU"; nama modul target300_strategy internal.
+NEED_MONEY_STRATEGY = "need_money_for_xau"
+BOT_COMMENT_NEED_MONEY_PREFIX = "xau-need-money-for-xau-"
+NEED_MONEY_SCOUT_NAMES = TARGET300_SCOUT_NAMES
+NEED_MONEY_LOCK_BY_SCOUT = TARGET300_LOCK_BY_SCOUT
+WIB = ZoneInfo("Asia/Jakarta")
 # Agent position state (scout/R/lock) persisted next to the process so
 # a restart can resume step-lock on OUR position. A Railway redeploy
 # resets the container filesystem; then the position is adopted as
@@ -121,11 +132,12 @@ class BotConfig:
         default_factory=lambda: os.getenv("DASHBOARD_PUBLIC_URL", ""))
     dashboard_secret: str = field(
         default_factory=lambda: os.getenv("DASHBOARD_SECRET", ""))
-    # juara6000 (default, juara tantangan 6.000 realistis, user
-    # switch order 2026-12-23) | ema_smc_fractal_adaptif (revert) |
+    # need_money_for_xau (default, display "Need Money For XAU") |
+    # juara6000 (revert) | ema_smc_fractal_adaptif (revert) |
     # ema_smc_fractal | ema_smc | snr_vwap | agent_ws | alignment
+    # PERINGATAN: variabel STRATEGY lama di Railway menimpa default ini.
     strategy_name: str = field(default_factory=lambda: os.getenv(
-        "STRATEGY", "juara6000").strip().lower())
+        "STRATEGY", "need_money_for_xau").strip().lower())
     strategy: StrategyConfig = field(default_factory=lambda: StrategyConfig(
         round_step=_env_float("ROUND_STEP", 5.0),
         sweep_min=_env_float("SWEEP_MIN", 0.15),
@@ -204,6 +216,26 @@ def _find_number(obj, keys) -> float | None:
     return None
 
 
+def _brand_for(scout=None, reason=None, strategy_name=None) -> str:
+    """Brand kartu/chart dari identitas posisi/sinyal, bukan lock
+    style (keltnerbo ibnu_kecil ada di juara DAN need-money)."""
+    reason = str(reason or "")
+    if strategy_name == NEED_MONEY_STRATEGY or \
+            reason.startswith("need-money-for-xau-") or scout in (
+                "premiumdiscount", "stochastic", "snrbreakout",
+                "retest", "ifvg"):
+        return "NEED MONEY FOR XAU"
+    if strategy_name == JUARA_STRATEGY or \
+            reason.startswith("juara6000-") or scout in (
+                "awesomeosc", "rangebreakout", "vpvaluearea"):
+        return "XAU JUARA6000"
+    if strategy_name == ADAPTIF_STRATEGY or scout == "adaptif-adopted":
+        return "XAU ADAPTIF BEBAS"
+    if scout == "keltnerbo":
+        return "NEED MONEY FOR XAU"  # default strategi sekarang
+    return "NEED MONEY FOR XAU"
+
+
 class Bot:
     def __init__(self, cfg: BotConfig):
         self.cfg = cfg
@@ -250,6 +282,11 @@ class Bot:
         # same-bar re-entry cost -1,918 USC vs backtest). Persisted
         # in the position state file so a restart mid-bar keeps it.
         self.last_exit_bar: datetime | None = None
+        # targetStop Need Money For XAU: cache realized PnL close
+        # deals per tanggal WIB (date, usc); diinvalidasi saat close
+        # terkonfirmasi + rollover, di-refresh startup/scan pertama.
+        self._daily_realized_cache: tuple | None = None
+        self._daily_realized_fail_at: float = 0.0
         saved = self._load_position_state()
         if saved and saved.get("last_exit_bar"):
             self.last_exit_bar = _parse_ts(saved["last_exit_bar"])
@@ -296,32 +333,35 @@ class Bot:
     # -- startup -------------------------------------------------------------
     def startup(self) -> None:
         cfg = self.cfg
-        if cfg.strategy_name not in ("juara6000",
+        if cfg.strategy_name not in ("need_money_for_xau", "juara6000",
                                      "ema_smc_fractal_adaptif",
                                      "ema_smc_fractal", "ema_smc",
                                      "snr_vwap", "agent_ws", "alignment"):
             log.warning("STRATEGY=%r tidak dikenal; pakai juara6000",
                         cfg.strategy_name)
             cfg.strategy_name = "juara6000"
-        if cfg.strategy_name in ("juara6000",
+        if cfg.strategy_name in ("need_money_for_xau", "juara6000",
                                  "ema_smc_fractal_adaptif"):
             # Setting inti dari code defaults, BUKAN Railway Variables:
             # variabel lama yang nyangkut tidak boleh diam-diam
             # mengubah lot/spread cap/history strategi ini.
             if cfg.strategy.fixed_lot != 0.10:
-                log.warning("FIXED_LOT=%s diabaikan untuk adaptif; "
+                log.warning("FIXED_LOT=%s diabaikan untuk %s; "
                             "lot final 0.10 (code default)",
-                            cfg.strategy.fixed_lot)
+                            cfg.strategy.fixed_lot,
+                            cfg.strategy_name)
                 cfg.strategy.fixed_lot = 0.10
             if cfg.strategy.max_spread_usd != 0.60:
-                log.warning("MAX_SPREAD_USD=%s diabaikan untuk adaptif; "
+                log.warning("MAX_SPREAD_USD=%s diabaikan untuk %s; "
                             "spread cap $0.60 (code default)",
-                            cfg.strategy.max_spread_usd)
+                            cfg.strategy.max_spread_usd,
+                            cfg.strategy_name)
                 cfg.strategy.max_spread_usd = 0.60
             if cfg.bootstrap_bars < 900:
-                log.warning("BOOTSTRAP_BARS=%d diabaikan untuk adaptif; "
+                log.warning("BOOTSTRAP_BARS=%d diabaikan untuk %s; "
                             "history target 900 bar (EMA200/regime "
-                            "warmup)", cfg.bootstrap_bars)
+                            "warmup)", cfg.bootstrap_bars,
+                            cfg.strategy_name)
                 cfg.bootstrap_bars = 900
         log.info("Starting XAU bot: strategy=%s %s %dm lot=%s dry_run=%s",
                  cfg.strategy_name, cfg.symbol, cfg.interval,
@@ -369,6 +409,27 @@ class Bot:
                 s.adaptif_compression_width_ratio,
                 s.adaptif_trend_adx_min, s.adaptif_trend_slope_min,
                 s.fixed_lot)
+        if cfg.strategy_name == "need_money_for_xau":
+            log.info(
+                "Agent gates NEED MONEY FOR XAU: history>=%d bars "
+                "(bootstrap target %d), spread<=$%.2f, 1 posisi, "
+                "re-entry diblokir di bar exit yang sama, tie "
+                "PREMIUMDISCOUNT>STOCHASTIC>SNRBREAKOUT>RETEST>IFVG>"
+                "KELTNERBO, mask regime BRUTAL+TREND+SIDEWAYS "
+                "(COMPRESSION diblok total), targetStop entry diblok "
+                "bila realized PnL close deals tanggal WIB bar sinyal "
+                ">= %.0f USC (semua deals akun hari itu termasuk "
+                "manual ikut dihitung; floating tidak), SL/TP/TS/lock: "
+                "PremiumDiscount range100+EMA200 2.5ATR14/1.5R/24 "
+                "R_super, Stochastic 14,3 OB/OS+ADX20 1.75/3R/6 "
+                "P3_1.5_0.5, SNRBreakout swing8+session 1.0/5R/6 "
+                "R_super, Retest N20+EMA200 3.0/4R/96 P4.5_1.5_1, "
+                "iFVG-full confirm+sweep 2.5/4R/24 W5_3_0.5, "
+                "KeltnerBO KC20x2+confluence3 2.5/2R/12 ibnu_kecil, "
+                "TP dimajukan $0.50; lot final 0.10 code default",
+                TARGET300_MIN_HISTORY, cfg.bootstrap_bars,
+                cfg.strategy.max_spread_usd,
+                TARGET300_DAILY_TARGET_USC)
         if cfg.strategy_name == "juara6000":
             log.info(
                 "Agent gates JUARA6000: history>=261 bars (bootstrap "
@@ -491,6 +552,10 @@ class Bot:
         self._apply_condition(cond)
         self._bootstrap()
         self._count_trades_today()
+        if cfg.strategy_name == "need_money_for_xau":
+            # Refresh cache targetStop saat startup (restart-safe:
+            # dihitung ulang dari broker close deals hari WIB ini).
+            self._daily_realized_usc(datetime.now(WIB))
         self._adopt_snapshot_position()
         telegram_notify.set_commands()
         telegram_notify.notify(telegram_notify.format_start(
@@ -564,7 +629,8 @@ class Bot:
 
     def _bootstrap(self) -> None:
         cfg = self.cfg
-        adaptif = cfg.strategy_name in ("juara6000", "ema_smc_fractal_adaptif")
+        adaptif = cfg.strategy_name in ("need_money_for_xau", "juara6000",
+                                        "ema_smc_fractal_adaptif")
         cap = max(1, getattr(self, "_max_candles", 300))
         # Adaptif needs a long warmup (EMA200 seeded on first close,
         # SMA100(ATR14), SMA50(width20), ADX14): target 900 bars
@@ -664,7 +730,9 @@ class Bot:
             except ExnessApiError as e:
                 log.warning("Bootstrap freshness top-up failed (%s)", e)
         self.bars = bars[-1500:]
-        need = (261 if self.cfg.strategy_name == "juara6000"
+        need = (TARGET300_MIN_HISTORY
+                if self.cfg.strategy_name == "need_money_for_xau"
+                else 261 if self.cfg.strategy_name == "juara6000"
                 else self.cfg.strategy.adaptif_min_history_bars
                 if adaptif
                 else self.cfg.strategy.ema_smc_min_history_bars
@@ -758,7 +826,7 @@ class Bot:
                     "sl", "scout", "reason", "risk", "locked_offset",
                     "lock_mode", "sltp_order_id", "time_stop_bars",
                     "step_lock", "regime", "lock_style", "tp_dist",
-                    "fav_max", "atr")}
+                    "fav_max", "atr", "strategy_name")}
                 state["open_bar_start"] = (
                     pos["open_bar_start"].isoformat()
                     if pos.get("open_bar_start") else None)
@@ -864,21 +932,22 @@ class Bot:
             "tp_dist": None,
             "fav_max": 0.0,
             "atr": None,
+            "strategy_name": "",
         }
         saved = self._load_position_state()
-        own_scouts = {"juara6000": JUARA_SCOUT_NAMES,
-                      "ema_smc_fractal_adaptif": ("ema", "smc", "fractal"),
-                      "ema_smc_fractal": ("ema", "smc", "fractal"),
-                      "ema_smc": ("ema", "smc"),
-                      "snr_vwap": ("snr", "vwap"),
-                      "agent_ws": ("wyckoff", "smc")}.get(
-                          self.cfg.strategy_name, ())
+        # Scout milik strategi mana pun yang dikenal: posisi juara
+        # lama harus tetap ter-adopt (lock+TS+risk utuh) setelah
+        # switch ke need_money_for_xau, dan sebaliknya saat revert.
+        # Bukti kepemilikan = position_id persis cocok state file.
+        own_scouts = (NEED_MONEY_SCOUT_NAMES + JUARA_SCOUT_NAMES
+                      + ("ema", "smc", "fractal", "snr", "vwap",
+                         "wyckoff"))
         if saved and str(saved.get("position_id")) == pos_id \
                 and saved.get("scout") in own_scouts:
             for key in ("scout", "reason", "risk", "locked_offset",
                         "lock_mode", "time_stop_bars", "step_lock",
                         "regime", "lock_style", "tp_dist", "fav_max",
-                        "atr"):
+                        "atr", "strategy_name"):
                 if saved.get(key) is not None:
                     tracked[key] = saved.get(key)
             tracked["sltp_order_id"] = (
@@ -903,7 +972,7 @@ class Bot:
                             "lock_mode", "time_stop_bars", "step_lock",
                             "regime", "lock_style", "tp_dist",
                             "fav_max", "atr", "open_bar_start",
-                            "open_time"):
+                            "open_time", "strategy_name"):
                     if last[0].get(key) is not None:
                         tracked[key] = last[0].get(key)
                 tracked["sltp_order_id"] = (
@@ -916,8 +985,9 @@ class Bot:
                     "agent management restored scout=%s lock=%s "
                     "(bukan adopted-unknown)", pos_id,
                     tracked["scout"], tracked.get("lock_style"))
-        if tracked["agent_managed"] \
-                and str(tracked.get("lock_style") or "").startswith("ibnu"):
+        if tracked["agent_managed"] and (
+                str(tracked.get("lock_style") or "").startswith("ibnu")
+                or tracked.get("lock_style") in TARGET300_LOCK_STYLES):
             # Excursion while the bot was down is in the bootstrap
             # bars: never resume with a lock lower than the market
             # already earned since entry.
@@ -932,6 +1002,7 @@ class Bot:
             # recoverable, so time stop stays off (lock + broker
             # SL/TP still protect); that is stated in the alert.
             tracked.update({
+                "strategy_name": ADAPTIF_STRATEGY,
                 "scout": "adaptif-adopted",
                 "reason": "adopted-reconstructed",
                 "step_lock": True,
@@ -958,6 +1029,7 @@ class Bot:
             scout = comment[len(BOT_COMMENT_JUARA_PREFIX):].split("-")[0]
             if scout in JUARA_LOCK_BY_SCOUT:
                 tracked.update({
+                    "strategy_name": JUARA_STRATEGY,
                     "scout": scout,
                     "reason": "adopted-reconstructed",
                     "step_lock": True,
@@ -975,7 +1047,56 @@ class Bot:
                     tracked.get("fav_max") or 0.0,
                     tracked.get("locked_offset"), tracked.get("tp"),
                     tracked.get("sl"))
+        elif (not tracked["agent_managed"]
+                and str(pos.get("comment") or "").startswith(
+                    BOT_COMMENT_NEED_MONEY_PREFIX)
+                and tracked["tp"] and tracked["open_price"] > 0):
+            # Need Money For XAU comment encodes scout (tanpa hyphen)
+            # -> lock style recoverable; time stop stays off (entry
+            # bar/scout TS not provable), pola cabang juara persis.
+            comment = str(pos.get("comment") or "")
+            scout = comment[len(BOT_COMMENT_NEED_MONEY_PREFIX):] \
+                .split("-")[0]
+            if scout in NEED_MONEY_LOCK_BY_SCOUT:
+                tracked.update({
+                    "strategy_name": NEED_MONEY_STRATEGY,
+                    "scout": scout,
+                    "reason": "adopted-reconstructed",
+                    "step_lock": True,
+                    "lock_style": NEED_MONEY_LOCK_BY_SCOUT[scout],
+                    "agent_managed": True,
+                    "reconstructed": True,
+                })
+                self._reconstruct_ibnu_lock(tracked)
+                log.warning(
+                    "Reconstructed NEED MONEY FOR XAU position %s %s "
+                    "@ %s scout=%s lock=%s fav_max=%.2f "
+                    "lock_offset=%s, time stop OFF, broker TP=%s "
+                    "SL=%s",
+                    pos_id, tracked["side"], tracked["open_price"],
+                    scout, tracked["lock_style"],
+                    tracked.get("fav_max") or 0.0,
+                    tracked.get("locked_offset"), tracked.get("tp"),
+                    tracked.get("sl"))
         return tracked
+
+    @staticmethod
+    def _lock_risk(pos: dict) -> float | None:
+        """Risk ($) untuk lock R_super: dari state; fallback dari
+        tp_dist bila risk kosong (state hilang): premiumdiscount
+        TP=1.5R-$0.50, snrbreakout TP=5R-$0.50."""
+        risk = pos.get("risk")
+        if risk and float(risk) > 0:
+            return float(risk)
+        tp_dist = pos.get("tp_dist")
+        if not tp_dist and pos.get("tp") and pos.get("open_price"):
+            tp_dist = abs(float(pos["tp"]) - float(pos["open_price"]))
+        if tp_dist and float(tp_dist) > 0:
+            if pos.get("scout") == "premiumdiscount":
+                return (float(tp_dist) + 0.5) / 1.5
+            if pos.get("scout") == "snrbreakout":
+                return (float(tp_dist) + 0.5) / 5.0
+        return None
 
     def _reconstruct_ibnu_lock(self, tracked: dict) -> None:
         """Set fav_max/locked_offset from bar high/low since entry."""
@@ -996,9 +1117,17 @@ class Bot:
         tracked["fav_max"] = fav
         if tracked.get("tp_dist"):
             style = str(tracked.get("lock_style") or "ibnu")
-            tracked["locked_offset"] = juara_lock_offset(
-                style, side, entry, float(tracked["tp_dist"]),
-                entry + fav * side, tracked.get("locked_offset"))
+            if style in TARGET300_LOCK_STYLES and not (
+                    style == "ibnu_kecil"
+                    and tracked.get("strategy_name") == JUARA_STRATEGY):
+                tracked["locked_offset"] = target300_lock_offset(
+                    style, side, entry, float(tracked["tp_dist"]),
+                    entry + fav * side, tracked.get("locked_offset"),
+                    risk=self._lock_risk(tracked))
+            else:
+                tracked["locked_offset"] = juara_lock_offset(
+                    style, side, entry, float(tracked["tp_dist"]),
+                    entry + fav * side, tracked.get("locked_offset"))
 
     def _announce_adopted(self) -> None:
         pos = self.position
@@ -1009,7 +1138,8 @@ class Bot:
                 telegram_notify.format_adopted_reconstructed(
                     self.cfg.symbol, pos.get("side"),
                     pos.get("open_price"), pos.get("sl"), pos.get("tp"),
-                    pos.get("locked_offset")))
+                    pos.get("locked_offset"), scout=pos.get("scout"),
+                    strategy_name=pos.get("strategy_name")))
             return
         if pos.get("agent_managed"):
             return
@@ -1129,6 +1259,7 @@ class Bot:
                     self._missing_snapshot_count = 0
                     self._record_exit_bar()
                     self._save_position_state()
+                    self._invalidate_daily_realized()
             elif mine and not self.position:
                 log.info("Found untracked open position %s; adopting",
                          mine.get("position_id"))
@@ -1155,6 +1286,7 @@ class Bot:
                     self._missing_snapshot_count = 0
                     self._record_exit_bar()
                     self._save_position_state()
+                    self._invalidate_daily_realized()
         if closed_id is not None:
             self._notify_close_async(
                 "TP / SL kena (posisi tutup oleh server)",
@@ -1221,6 +1353,7 @@ class Bot:
                     self._missing_snapshot_count = 0
                     self._record_exit_bar()
                     self._save_position_state()
+                    self._invalidate_daily_realized()
         if closed_id is not None:
             self._notify_close_async(
                 "TP / SL kena (posisi tutup oleh server)",
@@ -1236,7 +1369,7 @@ class Bot:
         if self.cfg.strategy_name in ("agent_ws", "snr_vwap", "ema_smc",
                                       "ema_smc_fractal",
                                       "ema_smc_fractal_adaptif",
-                                      "juara6000"):
+                                      "juara6000", "need_money_for_xau"):
             return 0  # adopted-unknown: never time-stop blindly
         return self.cfg.strategy.time_stop_bars
 
@@ -1284,6 +1417,10 @@ class Bot:
                      closed.time.strftime("%H:%M"), closed.close)
             return
         spread_usd = self.last_ask - self.last_bid
+        if self.cfg.strategy_name == "need_money_for_xau":
+            self._scan_need_money_for_xau(closed, new_bar_start,
+                                          spread_usd)
+            return
         if self.cfg.strategy_name == "juara6000":
             self._scan_juara(closed, new_bar_start, spread_usd)
             return
@@ -1310,6 +1447,127 @@ class Bot:
             self._open_signal(sig, new_bar_start)
         else:
             self._log_alignment_scan(closed, new_bar_start, spread_usd)
+
+    def _invalidate_daily_realized(self) -> None:
+        self._daily_realized_cache = None
+        self._daily_realized_fail_at = 0.0
+
+    def _daily_realized_usc(self, signal_bar_time: datetime) -> float:
+        """Realized PnL (USC) close deals pada tanggal WIB bar sinyal.
+
+        Pola _cmd_pnl: broker close deals instrument ini, profit
+        USC per deal. DEVIASI dicatat: SEMUA deals akun hari itu
+        ikut (termasuk close manual / strategi lama), floating
+        tidak dihitung — audit hanya menghitung trade strateginya.
+        Cache per tanggal WIB; refresh startup, invalidasi setelah
+        close terkonfirmasi + rollover (kunci tanggal). Fetch gagal
+        tanpa cache tanggal sama -> fail-closed (targetStop) supaya
+        entry tidak jalan membabi buta; ada cache -> pakai cache."""
+        if signal_bar_time.tzinfo is None:
+            signal_bar_time = signal_bar_time.replace(
+                tzinfo=timezone.utc)
+        day = signal_bar_time.astimezone(WIB).date()
+        cache = getattr(self, "_daily_realized_cache", None)
+        if cache is not None and cache[0] == day:
+            return cache[1]
+        if time.time() - getattr(self, "_daily_realized_fail_at",
+                                 0.0) < 300:
+            return float("inf")  # fail-closed, retry maks 5 menit
+        day_start = datetime(day.year, day.month, day.day, tzinfo=WIB)
+        now_wib = datetime.now(WIB)
+        end = min(now_wib, day_start + timedelta(days=1))
+        if end <= day_start:
+            # Bar sinyal bertanggal WIB di masa depan (clock skew):
+            # belum ada deal hari itu yang bisa dihitung.
+            return 0.0
+        try:
+            deals = self.client.get_deals_history(
+                day_start, end, deal_type="close",
+                instrument=self.cfg.symbol)
+        except Exception as e:
+            if cache is not None and cache[0] == day:
+                log.warning("Daily realized fetch gagal (%s); pakai "
+                            "cache %.2f USC", e, cache[1])
+                return cache[1]
+            log.warning("Daily realized fetch gagal (%s) tanpa cache "
+                        "%s; targetStop fail-closed, retry 5 menit",
+                        e, day)
+            self._daily_realized_fail_at = time.time()
+            return float("inf")
+        total = 0.0
+        for deal in deals or []:
+            profit = self._deal_profit(deal)
+            if profit is None:
+                continue
+            dt = self._deal_time(deal)
+            if dt is not None and dt.astimezone(WIB).date() != day:
+                continue
+            total += profit
+        self._daily_realized_cache = (day, total)
+        log.info("Daily realized %s WIB: %.2f USC (targetStop >= "
+                 "%.0f; semua close deals akun incl manual, "
+                 "floating tidak dihitung)",
+                 day, total, TARGET300_DAILY_TARGET_USC)
+        return total
+
+    def _scan_need_money_for_xau(self, closed: Candle,
+                                 new_bar_start: datetime,
+                                 spread_usd: float) -> None:
+        cfg = self.cfg.strategy
+        daily = self._daily_realized_usc(closed.time)
+        diag = target300_diagnostics(self.bars, cfg, daily)
+        sig = evaluate_target300_signal(
+            self.bars, self.last_bid, self.last_ask, spread_usd, cfg,
+            daily_realized_usc=daily)
+
+        def lab(scout):
+            names = {1: "BUY", -1: "SELL", 0: "-"}
+            txt = (f"raw:{names[diag[scout + '_raw']]}"
+                   f"/filt:{names[diag[scout + '_filtered']]}"
+                   f"/post:{names[diag[scout]]}")
+            if diag[scout] and scout in diag["blocked"]:
+                txt += "(gate-block)"
+            return txt
+
+        gate = (f"regime={diag['regime']} "
+                f"boleh={'+'.join(diag['allowed']) or 'TIDAK-ADA'} "
+                f"blokir={'+'.join(diag['blocked']) or '-'} "
+                f"atr_r={diag.get('atr_ratio', 0):.2f} "
+                f"width_r={diag.get('width_ratio', 0):.2f} "
+                f"adx={diag.get('adx', 0):.1f} "
+                f"slope={diag.get('slope', 0):+.2f} "
+                f"daily_realized={daily:.2f}USC")
+        scouts = " ".join(f"{s.upper()}={lab(s)}"
+                          for s in NEED_MONEY_SCOUT_NAMES)
+        if sig is not None:
+            log.info("Scan %s C=%.2f - SINYAL scout=%s %s %s %s %s "
+                     "ATR14=%.2f R=%.2f TPoff=$0.50 TS=%d lock=%s "
+                     "spread=%.2f",
+                     closed.time.strftime("%H:%M"), closed.close,
+                     sig.scout, sig.side.upper(), sig.reason, gate,
+                     scouts, sig.atr, sig.risk, sig.time_stop_bars,
+                     sig.lock_style, spread_usd)
+            self._open_signal(sig, new_bar_start)
+            return
+        if diag["history"] < TARGET300_MIN_HISTORY:
+            blocker = (f"history {diag['history']}/"
+                       f"{TARGET300_MIN_HISTORY} bar")
+        elif spread_usd > cfg.max_spread_usd:
+            blocker = (f"spread ${spread_usd:.2f} > "
+                       f"${cfg.max_spread_usd:.2f}")
+        elif daily >= TARGET300_DAILY_TARGET_USC:
+            blocker = (f"targetStop daily realized {daily:.2f} >= "
+                       f"{TARGET300_DAILY_TARGET_USC:.0f} USC")
+        elif diag["regime"] == "COMPRESSION":
+            blocker = "gate COMPRESSION block total"
+        elif any(diag[s + "_raw"] and not diag[s]
+                 for s in NEED_MONEY_SCOUT_NAMES):
+            blocker = "sinyal kena filter/noise scout"
+        else:
+            blocker = "nggak ada setup scout"
+        log.info("Scan %s C=%.2f - %s (%s %s spread=%.2f)",
+                 closed.time.strftime("%H:%M"), closed.close, blocker,
+                 gate, scouts, spread_usd)
 
     def _scan_juara(self, closed: Candle, new_bar_start: datetime,
                     spread_usd: float) -> None:
@@ -1642,7 +1900,18 @@ class Bot:
         if not pos.get("step_lock"):
             return  # native TP/SL only strategies
         style = pos.get("lock_style") or "r"
-        if style.startswith("ibnu"):
+        # Need Money For XAU lock styles (R_super/P*/W*/ibnu_kecil).
+        # keltnerbo+ibnu_kecil ambigu dgn juara: identitas dari
+        # strategy_name/reason, bukan lock style saja.
+        juara_pos = (pos.get("strategy_name") == JUARA_STRATEGY
+                     or str(pos.get("reason") or "").startswith(
+                         "juara6000-"))
+        target_lock = (style in TARGET300_LOCK_STYLES
+                       and pos.get("scout") in NEED_MONEY_SCOUT_NAMES
+                       and not juara_pos)
+        if target_lock:
+            pass
+        elif style.startswith("ibnu"):
             if pos.get("scout") not in ("ema", "smc", "fractal",
                                         "adaptif-adopted") \
                     and pos.get("scout") not in JUARA_SCOUT_NAMES:
@@ -1650,7 +1919,7 @@ class Bot:
         elif pos.get("scout") not in ("wyckoff", "smc"):
             return
         dry = pos.get("position_id") == "dry-run"
-        if dry and not style.startswith("ibnu"):
+        if dry and not (style.startswith("ibnu") or target_lock):
             return  # legacy dry-run: no virtual lock simulation
         side = 1 if pos.get("side") == "buy" else -1
         entry = float(pos.get("open_price") or 0)
@@ -1663,7 +1932,7 @@ class Bot:
         # Virtual exit first: enforce the active lock before
         # considering upgrades. Ibnu: always (see docstring);
         # R-lock: only when broker move could not be confirmed.
-        if (style.startswith("ibnu")
+        if (style.startswith("ibnu") or target_lock
                 or pos.get("lock_mode") == "virtual") \
                 and lock_exit_hit(side, entry,
                                   pos.get("locked_offset"), exit_price):
@@ -1677,18 +1946,24 @@ class Bot:
                 f"Lock {style} exit +${pos.get('locked_offset'):.2f} "
                 f"scout={pos.get('scout')} "
                 f"regime={pos.get('regime') or '-'}"
-                if style.startswith("ibnu")
+                if style.startswith("ibnu") or target_lock
                 else "Step-lock exit (virtual)",
                 kind="lock")
             return
-        if style.startswith("ibnu"):
+        if target_lock or style.startswith("ibnu"):
             tp_dist = float(pos.get("tp_dist") or 0) or (
                 abs(float(pos["tp"]) - entry) if pos.get("tp") else 0)
             if tp_dist <= 0:
                 return
-            new_offset = juara_lock_offset(
-                style, side, entry, tp_dist, exit_price,
-                pos.get("locked_offset"))
+            if target_lock:
+                new_offset = target300_lock_offset(
+                    style, side, entry, tp_dist, exit_price,
+                    pos.get("locked_offset"),
+                    risk=self._lock_risk(pos))
+            else:
+                new_offset = juara_lock_offset(
+                    style, side, entry, tp_dist, exit_price,
+                    pos.get("locked_offset"))
         else:
             risk = float(pos.get("risk") or 0)
             if risk <= 0:
@@ -1795,6 +2070,7 @@ class Bot:
         if self.trades_day != now_tz.date():
             log.info("New trading day, resetting trades-today counter")
             self.trades_day = now_tz.date()
+            self._invalidate_daily_realized()
             self._count_trades_today()
 
     # -- order execution --------------------------------------------------------
@@ -1814,7 +2090,9 @@ class Bot:
                    f"({self.vol_min}); sinyal dilewati")
             log.warning(msg)
             telegram_notify.notify(
-                telegram_notify.format_reject(msg, cfg.symbol))
+                telegram_notify.format_reject(
+                    msg, cfg.symbol,
+                    strategy_name=cfg.strategy_name))
             return
         sl = round_price(sig.sl, self.point_digits)
         tp = round_price(sig.tp, self.point_digits)
@@ -1847,9 +2125,11 @@ class Bot:
                 "tp_dist": abs(tp - sig.entry_price),
                 "fav_max": 0.0,
                 "atr": sig.atr,
+                "strategy_name": cfg.strategy_name,
                 "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
                                                "vwap", "ema", "fractal")
-                or sig.scout in JUARA_SCOUT_NAMES,
+                or sig.scout in JUARA_SCOUT_NAMES
+                or sig.scout in NEED_MONEY_SCOUT_NAMES,
             }
             self.trades_today += 1
             telegram_notify.notify(
@@ -1862,7 +2142,10 @@ class Bot:
                 cfg.symbol, sig.side, vol_str,
                 stop_loss_price=f"{sl:.{self.point_digits}f}",
                 take_profit_price=f"{tp:.{self.point_digits}f}",
-                comment=(f"{BOT_COMMENT_JUARA_PREFIX}{sig.scout}-v1"
+                comment=(f"{BOT_COMMENT_NEED_MONEY_PREFIX}"
+                         f"{sig.scout}-v1"
+                         if cfg.strategy_name == "need_money_for_xau"
+                         else f"{BOT_COMMENT_JUARA_PREFIX}{sig.scout}-v1"
                          if cfg.strategy_name == "juara6000"
                          else BOT_COMMENT_ADAPTIF
                          if cfg.strategy_name == "ema_smc_fractal_adaptif"
@@ -1870,7 +2153,8 @@ class Bot:
         except ExnessApiError as e:
             log.error("open_position failed: %s", e)
             telegram_notify.notify(telegram_notify.format_reject(
-                f"Order gagal: {e.code or e}", cfg.symbol))
+                f"Order gagal: {e.code or e}", cfg.symbol,
+                strategy_name=cfg.strategy_name, scout=sig.scout))
             return
         op_id = str(ack.get("operation_id", ""))
         log.info("Order ACK operation_id=%s, waiting for confirmation",
@@ -1888,7 +2172,8 @@ class Bot:
             except Exception as e:
                 log.warning("Snapshot at reject failed: %s", e)
             telegram_notify.notify(telegram_notify.format_reject(
-                f"Order tidak terkonfirmasi: {status}", cfg.symbol))
+                f"Order tidak terkonfirmasi: {status}", cfg.symbol,
+                strategy_name=cfg.strategy_name, scout=sig.scout))
             # It may still have opened: reconcile immediately.
             self.reconcile_snapshot()
             return
@@ -1913,9 +2198,11 @@ class Bot:
             "tp_dist": abs(tp - sig.entry_price),
             "fav_max": 0.0,
             "atr": sig.atr,
+            "strategy_name": cfg.strategy_name,
             "agent_managed": sig.scout in ("wyckoff", "smc", "snr",
                                            "vwap", "ema", "fractal")
-                or sig.scout in JUARA_SCOUT_NAMES,
+                or sig.scout in JUARA_SCOUT_NAMES
+                or sig.scout in NEED_MONEY_SCOUT_NAMES,
         }
         self.trades_today += 1
         self._missing_snapshot_count = 0
@@ -2193,7 +2480,9 @@ class Bot:
                     title=f"ENTRY {sig.side.upper()}  |  "
                           f"{datetime.now(ZoneInfo('Asia/Jakarta')):%d %b %Y %H:%M WIB}",
                     side=sig.side, entry=sig.entry_price,
-                    tp=sig.tp, sl=sig.sl, last_price=self.last_bid)
+                    tp=sig.tp, sl=sig.sl, last_price=self.last_bid,
+                    brand=_brand_for(sig.scout, sig.reason,
+                                     self.cfg.strategy_name))
                 telegram_notify.send_photo(
                     png, caption=f"📈 Chart entry {sig.side.upper()} "
                                  f"{self.cfg.symbol} @ {sig.entry_price:,.2f}",
@@ -2224,6 +2513,9 @@ class Bot:
                 pos_id, position=position) if pos_id else \
                 {"pnl_usc": None, "exit_price": None}
         pnl, exit_price = info["pnl_usc"], info["exit_price"]
+        # Close deal baru kebaca sekarang; cache targetStop yang
+        # sempat ke-fetch sebelum deal muncul tidak boleh basi.
+        self._invalidate_daily_realized()
         estimated = False
         # Exit price fallback: last tick. Kind fallback: whichever of
         # TP/SL the exit price is closer to. PnL fallback: estimate
@@ -2249,7 +2541,10 @@ class Bot:
             entry=position.get("open_price"), exit_price=exit_price,
             lot=lot, estimated=estimated,
             scout=position.get("scout"),
-            regime=position.get("regime")))
+            regime=position.get("regime"),
+            strategy_name=position.get("strategy_name")
+            or self.cfg.strategy_name,
+            scout_reason=position.get("reason")))
         # Chart + PnL card (best effort; text already sent).
         try:
             png = chart_card.render_chart_png(
@@ -2260,7 +2555,11 @@ class Bot:
                 side=position.get("side"),
                 entry=position.get("open_price"),
                 tp=position.get("tp"), sl=position.get("sl"),
-                last_price=exit_price)
+                last_price=exit_price,
+                brand=_brand_for(position.get("scout"),
+                                 position.get("reason"),
+                                 position.get("strategy_name")
+                                 or self.cfg.strategy_name))
             telegram_notify.send_photo(
                 png, caption="📊 Chart saat posisi ditutup",
                 filename="close-chart.png")
@@ -2281,7 +2580,11 @@ class Bot:
                 entry=position.get("open_price"),
                 exit_price=exit_price, balance_usc=balance,
                 duration_min=duration,
-                wallpaper_path=WALLPAPER_PATH)
+                wallpaper_path=WALLPAPER_PATH,
+                brand=_brand_for(position.get("scout"),
+                                 position.get("reason"),
+                                 position.get("strategy_name")
+                                 or self.cfg.strategy_name))
             telegram_notify.send_photo(
                 card, caption="🧾 Card PnL", filename="pnl-card.png")
         except Exception as e:
@@ -2303,6 +2606,7 @@ class Bot:
             self.position = None
             self._record_exit_bar(exit_bar)
             self._save_position_state()
+            self._invalidate_daily_realized()
             self._notify_close_async(reason, pos_id, kind=kind,
                                      position=closed_pos)
             return
@@ -2321,19 +2625,26 @@ class Bot:
                 telegram_notify.notify(telegram_notify.format_reject(
                     f"Close posisi belum terkonfirmasi "
                     f"({result.get('status')}); bot tetap pegang posisi "
-                    f"dan coba lagi bar berikutnya", self.cfg.symbol))
+                    f"dan coba lagi bar berikutnya", self.cfg.symbol,
+                    strategy_name=closed_pos.get("strategy_name")
+                    or self.cfg.strategy_name,
+                    scout=closed_pos.get("scout")))
                 return
         except ExnessApiError as e:
             log.error("close_position failed: %s; position kept", e)
             telegram_notify.notify(telegram_notify.format_reject(
                 f"Close posisi gagal: {e}; bot tetap pegang posisi "
-                f"dan coba lagi bar berikutnya", self.cfg.symbol))
+                f"dan coba lagi bar berikutnya", self.cfg.symbol,
+                strategy_name=closed_pos.get("strategy_name")
+                or self.cfg.strategy_name,
+                scout=closed_pos.get("scout")))
             return
         self._stash_last_agent_position(closed_pos)
         self.position = None
         self._missing_snapshot_count = 0
         self._record_exit_bar(exit_bar)
         self._save_position_state()
+        self._invalidate_daily_realized()
         self._notify_close_async(reason, pos_id, kind=kind,
                                  position=closed_pos)
 
@@ -2398,16 +2709,16 @@ class Bot:
             "/wallpaper": lambda: self._cmd_wallpaper(arg),
             "/dashboard": self._cmd_dashboard,
             "/help": lambda: telegram_notify.notify(
-                telegram_notify.format_help()),
+                telegram_notify.format_help(self.cfg.strategy_name)),
             "/start": lambda: telegram_notify.notify(
-                telegram_notify.format_help()),
+                telegram_notify.format_help(self.cfg.strategy_name)),
         }.get(cmd)
         if handler:
             handler()
         else:
             telegram_notify.notify(
                 "Command nggak dikenal bro.\n\n"
-                + telegram_notify.format_help())
+                + telegram_notify.format_help(self.cfg.strategy_name))
 
     def _cmd_status(self) -> None:
         with self._lock:
@@ -2489,7 +2800,8 @@ class Bot:
             card = chart_card.render_pnl_card_png(
                 total, kind="day", symbol=self.cfg.symbol,
                 subtitle=f"Menang {wins} / Kalah {losses}",
-                balance_usc=balance, wallpaper_path=WALLPAPER_PATH)
+                balance_usc=balance, wallpaper_path=WALLPAPER_PATH,
+                brand=_brand_for(strategy_name=self.cfg.strategy_name))
             telegram_notify.send_photo(card, caption="🧾 Card PnL hari ini",
                                        filename="pnl-day.png")
         except Exception as e:
@@ -2554,7 +2866,11 @@ class Bot:
                 side=(pos or {}).get("side"),
                 entry=(pos or {}).get("open_price"),
                 tp=(pos or {}).get("tp"), sl=(pos or {}).get("sl"),
-                last_price=bid)
+                last_price=bid,
+                brand=_brand_for((pos or {}).get("scout"),
+                                 (pos or {}).get("reason"),
+                                 (pos or {}).get("strategy_name")
+                                 or self.cfg.strategy_name))
             telegram_notify.send_photo(
                 png, caption=f"📊 {self.cfg.symbol} M{self.cfg.interval}",
                 filename="chart.png")
@@ -2636,7 +2952,8 @@ class Bot:
                 50.0, kind="tp", symbol=self.cfg.symbol, side="sell",
                 lot=self.cfg.strategy.fixed_lot,
                 subtitle="Contoh card PnL",
-                wallpaper_path=WALLPAPER_PATH)
+                wallpaper_path=WALLPAPER_PATH,
+                brand=_brand_for(strategy_name=self.cfg.strategy_name))
             telegram_notify.send_photo(card, caption="🧾 Contoh card PnL",
                                        filename="pnl-card-preview.png")
             now = datetime.now(ZoneInfo("Asia/Jakarta"))

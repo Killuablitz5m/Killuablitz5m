@@ -488,6 +488,15 @@
       { k: "Sinyal Fractal / Regime", v: `${sideLabel(d.fractal_side)} / ${regLabel}` },
       { k: "Fractal Pressure / Thr", v: (d.fractal_pressure !== null && d.fractal_pressure !== undefined) ? `${nf2.format(d.fractal_pressure)} / ±${nf2.format(d.fractal_thr)}` : "—" },
       { k: "Fractal Dim / Trendline", v: (d.fractal_dim !== null && d.fractal_dim !== undefined) ? `${nf2.format(d.fractal_dim)} / ${fmtPrice(d.fractal_trendline)}` : "—" },
+      ...(d.premiumdiscount_side !== undefined ? [
+        { k: "Scout PremiumDiscount", v: sideLabel(d.premiumdiscount_side) },
+        { k: "Scout Stochastic", v: sideLabel(d.stochastic_side) },
+        { k: "Scout SNRBreakout", v: sideLabel(d.snrbreakout_side) },
+        { k: "Scout Retest", v: sideLabel(d.retest_side) },
+        { k: "Scout iFVG", v: sideLabel(d.ifvg_side) },
+        { k: "Scout KeltnerBO", v: sideLabel(d.keltnerbo_side) },
+        ...(d.atr14 ? [{ k: "ATR(14)", v: fmtPrice(d.atr14) }] : []),
+      ] : []),
       { k: "Status Diagnostik", v: d.error ? d.error : (d.available ? "Aktif" : "Menunggu bar") },
     ];
 

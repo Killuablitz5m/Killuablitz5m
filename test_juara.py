@@ -20,12 +20,12 @@ def flat_bars(n=400, price=3600.0):
 
 
 def test_config():
-    assert BotConfig().strategy_name == "juara6000"
+    assert BotConfig().strategy_name == "need_money_for_xau"
     assert [s[0] for s in JUARA_SCOUTS] == [
         "awesomeosc", "keltnerbo", "rangebreakout", "vpvaluearea"]
     assert LOCK_LEVELS["ibnu_super"][0] == (2.0, 1.0)
     assert LOCK_LEVELS["ibnu_kecil"][-1] == (15.0, 14.0)
-    print("PASS juara config/default")
+    print("PASS juara config + default need_money_for_xau")
 
 
 def test_lock():
